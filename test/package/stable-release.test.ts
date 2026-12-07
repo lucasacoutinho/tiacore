@@ -269,9 +269,9 @@ describe('stable release contract', () => {
     const packageJson = json<PackageManifest>('package.json')
 
     expect(packageJson.devDependencies).toMatchObject({
-      '@vitejs/plugin-react': '^6.3.0',
+      '@vitejs/plugin-react': '^6.3.1',
       typescript: '7.0.2',
-      vite: '8.3.8',
+      vite: '8.4.1',
     })
     expect(packageJson.peerDependencies).toMatchObject({
       '@playwright/test': '>=1.46.0 <2.0.0',
