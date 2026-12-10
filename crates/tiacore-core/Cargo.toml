@@ -1,0 +1,18 @@
+[package]
+name = "tiacore-core"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Core selection, path normalization, merge, window, update, and verdict algorithms verified with Verus"
+
+[dependencies]
+tiacore-scalar = { path = "../tiacore-scalar" }
+vstd = "=0.0.0-2026-12-06-0432"
+
+[package.metadata.verus]
+verify = true
+
+[lints]
+workspace = true

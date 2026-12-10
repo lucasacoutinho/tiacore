@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/tiacore-scalar",
+  "crates/tiacore-core",
+]
+
+[workspace.package]
+version = "3.0.0-alpha.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/lucasacoutinho/tiacore"
+authors = ["Lucas Coutinho"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(verus_keep_ghost)"] }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
