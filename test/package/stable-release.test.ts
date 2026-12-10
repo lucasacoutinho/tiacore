@@ -150,7 +150,23 @@ describe('stable release contract', () => {
   })
 
   test('accounts for every language manifest that could carry a version', () => {
-    expect(trackedManifests()).toEqual([])
+    const manifests = trackedManifests()
+    const expected = manifests.filter(
+      (path) =>
+        path === 'Cargo.toml' || /^crates\/[^/]+\/Cargo\.toml$/u.test(path),
+    )
+    expect(manifests).toEqual(expected)
+    expect(manifests).toContain('Cargo.toml')
+
+    const workspaceToml = readFileSync(join(root, 'Cargo.toml'), 'utf8')
+    expect(workspaceToml).toMatch(
+      new RegExp(`version\\s*=\\s*"${VERSION.replaceAll('.', '\\.')}"`, 'u'),
+    )
+    for (const path of manifests) {
+      if (path === 'Cargo.toml') continue
+      const crateToml = readFileSync(join(root, path), 'utf8')
+      expect(crateToml, path).toMatch(/version\.workspace\s*=\s*true/u)
+    }
   })
 
   test('ships declaration types only for packages a consumer installs', () => {

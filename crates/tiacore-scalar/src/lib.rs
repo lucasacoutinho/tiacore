@@ -299,7 +299,11 @@ pub fn change_trip_kind(is_structural: bool, on_unknown_full: bool, is_known: bo
 
 /// Single-counter monotonic delta step (`proofs/Tia/Window.lean`: `Cov.delta`).
 pub fn counter_delta(prev: u64, next: u64) -> u64 {
-    if next >= prev { next - prev } else { 0 }
+    if next >= prev {
+        next - prev
+    } else {
+        0
+    }
 }
 
 /// Overflow-free archive entry admission check matching `src/engine/artifacts/archive.ts`.

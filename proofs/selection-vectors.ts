@@ -1,7 +1,8 @@
-// Usage: node proofs/selection-vectors.ts write | check | fuzz [count]
-//   write  regenerate docs/protocol/conformance/selection/v1/vectors.json from the Lean model
-//   check  fail if the committed vectors differ from the Lean model's answers
-//   fuzz   compare the TypeScript kernel with the Lean model on fresh random problems
+// Usage: node proofs/selection-vectors.ts write | check | fuzz [count] | fuzz-rust [count]
+//   write      regenerate docs/protocol/conformance/selection/v1/vectors.json from the Lean model
+//   check      fail if the committed vectors differ from the Lean model's answers
+//   fuzz       compare the TypeScript kernel with the Lean model on fresh random problems
+//   fuzz-rust  compare the Rust tiacore-core kernel with the Lean model on fresh random problems
 import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
@@ -75,6 +76,46 @@ if (mode === 'write') {
   })
   console.log(
     `seed ${seed}: ${count} problems, ${failures.length} disagreements`,
+  )
+  if (failures.length > 0) {
+    console.error(JSON.stringify(failures[0], null, 1))
+    process.exitCode = 1
+  }
+} else if (mode === 'fuzz-rust') {
+  const count = Number(countArgument ?? 20_000)
+  const seed = Date.now()
+  const problems = generateProblems(seed, count)
+  const expected = model(problems)
+  const rust = spawnSync(
+    'cargo',
+    [
+      'run',
+      '--quiet',
+      '--release',
+      '-p',
+      'tiacore-core',
+      '--example',
+      'select_ref',
+    ],
+    {
+      encoding: 'utf8',
+      input: JSON.stringify(problems),
+      maxBuffer: 1 << 30,
+    },
+  )
+  if (rust.status !== 0) {
+    throw new Error(`tiacore-core select_ref failed: ${rust.stderr}`)
+  }
+  const actuals = (JSON.parse(rust.stdout) as ModelSelection[]).map(
+    canonicalModelSelection,
+  )
+  const failures = problems.flatMap((problem, index) =>
+    isDeepStrictEqual(actuals[index], expected[index])
+      ? []
+      : [{ actual: actuals[index], expected: expected[index], problem }],
+  )
+  console.log(
+    `rust seed ${seed}: ${count} problems, ${failures.length} disagreements`,
   )
   if (failures.length > 0) {
     console.error(JSON.stringify(failures[0], null, 1))
