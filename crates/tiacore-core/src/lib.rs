@@ -1,11 +1,11 @@
-use vstd::prelude::*;
+pub mod canonical;
+pub mod cycle;
+pub mod merge;
+pub mod path;
+pub mod retention;
+pub mod select;
+pub mod update;
+pub mod verdict;
+pub mod window;
 
-verus! {
-
-pub fn placeholder_verified() -> (out: bool)
-    ensures out == true
-{
-    true
-}
-
-} // verus!
+mod indexed;

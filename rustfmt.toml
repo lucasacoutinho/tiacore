@@ -1,0 +1,2 @@
+# Preserve the existing scalar layout while formatting the whole workspace.
+style_edition = "2021"

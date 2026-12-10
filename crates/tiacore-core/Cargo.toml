@@ -11,6 +11,10 @@ description = "Core selection, path normalization, merge, window, update, and ve
 tiacore-scalar = { path = "../tiacore-scalar" }
 vstd = "=0.0.0-2026-12-06-0432"
 
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
 [package.metadata.verus]
 verify = true
 
