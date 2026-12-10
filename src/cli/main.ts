@@ -16,24 +16,20 @@ import { artifactsCommand } from './artifacts.ts'
 import { certifyCommand } from './certify.ts'
 import { devtoolsCommand } from './devtools.ts'
 import { doctorCommand } from './doctor.ts'
-import { gradleCommand } from './gradle.ts'
-import { k6Command } from './k6.ts'
-import { maestroCommand } from './maestro.ts'
 import { protocolCommands } from './protocol.ts'
 import { runCommand } from './run.ts'
 import { verifyCommand } from './verify.ts'
 
 const root = Command.make('tiacore').pipe(
-  Command.withDescription('Test impact analysis for heterogeneous test suites'),
+  Command.withDescription(
+    'Test impact analysis for TypeScript and JavaScript test suites',
+  ),
   Command.withSubcommands([
     ...protocolCommands,
     artifactsCommand,
     certifyCommand,
     devtoolsCommand,
     doctorCommand,
-    gradleCommand,
-    k6Command,
-    maestroCommand,
     runCommand,
     verifyCommand,
   ]),

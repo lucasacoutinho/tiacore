@@ -21,7 +21,7 @@ describe('CLI usage output', () => {
     [[], undefined],
     [['--bogus'], 'Unrecognized flag: --bogus'],
     [['plan'], 'Missing required flag: --catalog'],
-    [['k6', '--bogus'], 'Unrecognized flag: --bogus'],
+    [['artifacts', '--bogus'], 'Unrecognized flag: --bogus'],
     [['verify'], 'Missing required argument: command'],
   ])('%j writes the error and help to stderr only', (argv, message) => {
     const result = run(argv)
@@ -33,7 +33,7 @@ describe('CLI usage output', () => {
     expect(result.stderr).toContain('USAGE')
   })
 
-  test.each([[['--help']], [['k6', '--help']], [['-v']]])(
+  test.each([[['--help']], [['artifacts', '--help']], [['-v']]])(
     '%j writes to stdout only',
     (argv) => {
       const result = run(argv)

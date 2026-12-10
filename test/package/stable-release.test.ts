@@ -52,25 +52,6 @@ function json<T>(path: string): T {
   return JSON.parse(readFileSync(join(root, path), 'utf8'))
 }
 
-const prereleaseSuffix: Record<string, string> = {
-  alpha: 'a',
-  beta: 'b',
-  dev: '.dev',
-  rc: 'rc',
-}
-
-/** The PEP 440 spelling of a semver version: `2.0.0-dev.0` is `2.0.0.dev0`. */
-function pythonVersion(version: string): string {
-  const match = /^(\d+\.\d+\.\d+)(?:-(alpha|beta|dev|rc)\.(\d+))?$/u.exec(
-    version,
-  )
-  if (match === null) throw new Error(`no PEP 440 spelling for ${version}`)
-  const [, release = '', tag, number = ''] = match
-  return tag === undefined
-    ? release
-    : `${release}${prereleaseSuffix[tag] ?? ''}${number}`
-}
-
 /** Files that name a version for a package in some language, other than package.json. */
 const versionManifestNames = new Set([
   'Cargo.toml',
@@ -86,7 +67,7 @@ const versionManifestNames = new Set([
   'setup.py',
 ])
 
-/** Tracked manifests of the SDKs and the root, leaving out test fixtures and test data. */
+/** Tracked manifests of the workspace, leaving out test fixtures and test data. */
 function trackedManifests(): string[] {
   const listed = spawnSync('git', ['ls-files', '-z'], {
     cwd: root,
@@ -139,12 +120,8 @@ function publicDeclarationPackages(manifest: PackageManifest): Set<string> {
 }
 
 describe('stable release contract', () => {
-  test('keeps package and SDK release versions aligned', () => {
+  test('keeps package release version aligned', () => {
     const packageJson = json<PackageManifest>('package.json')
-    const pythonProject = readFileSync(
-      join(root, 'sdks/python/pyproject.toml'),
-      'utf8',
-    )
 
     expect(packageJson.dependencies).not.toHaveProperty(
       '@types/istanbul-lib-coverage',
@@ -158,11 +135,7 @@ describe('stable release contract', () => {
       name: '@lucasacoutinho/tiacore',
       version: VERSION,
     })
-    expect(VERSION).toBe('2.3.0')
-    expect(pythonVersion(packageJson.version)).toBe('2.3.0')
-    expect(pythonProject).toContain(
-      `\nversion = "${pythonVersion(packageJson.version)}"\n`,
-    )
+    expect(VERSION).toBe('3.0.0-alpha.0')
   })
 
   test('keeps the lockfile at the package version', () => {
@@ -176,11 +149,8 @@ describe('stable release contract', () => {
     expect(lock.packages['']?.version).toBe(packageJson.version)
   })
 
-  // The Go SDK has no version of its own: its `go.mod` names no version, Go
-  // takes module versions from Git tags, and its README installs an exact
-  // commit. A new SDK manifest must be added here with a version check above.
-  test('accounts for every SDK manifest that could carry a version', () => {
-    expect(trackedManifests()).toEqual(['go.mod', 'sdks/python/pyproject.toml'])
+  test('accounts for every language manifest that could carry a version', () => {
+    expect(trackedManifests()).toEqual([])
   })
 
   test('ships declaration types only for packages a consumer installs', () => {
@@ -202,9 +172,6 @@ describe('stable release contract', () => {
       './conformance',
       './core',
       './evidence',
-      './gradle',
-      './k6',
-      './maestro',
       './node',
       './package.json',
       './playwright',

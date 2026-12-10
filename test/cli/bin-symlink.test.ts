@@ -54,10 +54,12 @@ describe('tiacore CLI', () => {
     symlinkSync(cli, binary)
 
     const commands = subcommands(run(binary, ['--help']))
-    expect(commands).toEqual(expect.arrayContaining(['plan', 'k6', 'gradle']))
+    expect(commands).toEqual(
+      expect.arrayContaining(['plan', 'artifacts', 'doctor', 'verify']),
+    )
     expect(commands.filter((name) => name.includes(':'))).toEqual([])
-    expect(subcommands(run(binary, ['k6', '--help']))).toEqual(
-      expect.arrayContaining(['discover', 'record', 'plan']),
+    expect(subcommands(run(binary, ['artifacts', '--help']))).toEqual(
+      expect.arrayContaining(['publish', 'promote']),
     )
     expect(run(binary, ['--version'])).toBe(`${manifest.version}\n`)
   })
@@ -70,7 +72,7 @@ describe('tiacore CLI', () => {
     symlinkSync(relative(bin, cli), binary)
 
     expect(subcommands(run(binary, ['--help']))).toEqual(
-      expect.arrayContaining(['plan', 'k6', 'gradle']),
+      expect.arrayContaining(['plan', 'artifacts', 'doctor', 'verify']),
     )
     expect(run(binary, ['--version'])).toBe(`${manifest.version}\n`)
   })

@@ -1,4 +1,4 @@
-// Usage: node sdks/protocol-vectors.ts write | check
+// Usage: node scripts/protocol-vectors.ts write | check
 //   write  regenerate docs/protocol/conformance/protocol/v1/generated-plans.json from the TypeScript planner
 //   check  fail if the committed file differs from what the planner produces today
 import { readFileSync, writeFileSync } from 'node:fs'

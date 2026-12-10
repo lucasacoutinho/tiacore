@@ -28,6 +28,6 @@
       }
     ]
   },
-  "include": ["src", "test", "proofs/*.ts", "sdks/*.ts", "*.ts"],
+  "include": ["src", "test", "proofs/*.ts", "scripts/*.ts", "*.ts"],
   "exclude": ["test/fixtures"]
 }

@@ -290,14 +290,26 @@ describe('tiacore devtools', () => {
     expect(result.stderr).toContain('--port must be between 0 and 65535')
   })
 
-  test('a process whose devtools server is absent still finishes and says so', () => {
+  test('a process whose devtools server is absent still finishes and says so', async () => {
     const cwd = scratch()
+    const { createServer } = await import('node:net')
+    const unusedPort = await new Promise<number>((resolve, reject) => {
+      const server = createServer()
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => {
+        const address = server.address()
+        const port =
+          address !== null && typeof address === 'object' ? address.port : 0
+        server.close((error) => (error ? reject(error) : resolve(port)))
+      })
+    })
+    const url = `ws://127.0.0.1:${unusedPort}`
     const result = spawnSync(process.execPath, [cli, 'doctor', '--json'], {
       cwd,
       encoding: 'utf8',
-      env: { ...process.env, TIACORE_DEVTOOLS: 'ws://localhost:1' },
+      env: { ...process.env, TIACORE_DEVTOOLS: url },
     })
     expect(result.status).toBe(0)
-    expect(result.stderr).toContain('no devtools server at ws://localhost:1')
+    expect(result.stderr).toContain(`no devtools server at ${url}`)
   })
 })

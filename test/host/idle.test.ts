@@ -1,11 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-} from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -19,8 +13,8 @@ import {
   runPromise,
 } from '../../src/host/runtime.ts'
 
-const k6Entry = pathToFileURL(
-  fileURLToPath(new URL('../../dist/entries/k6.js', import.meta.url)),
+const coreEntry = pathToFileURL(
+  fileURLToPath(new URL('../../dist/entries/core.js', import.meta.url)),
 ).href
 
 const directories: string[] = []
@@ -110,12 +104,11 @@ describe('a runtime that exports', () => {
 describe('a process that never disposes the runtime', () => {
   test('still writes the file exporters when it exits', () => {
     const directory = scratch()
-    mkdirSync(join(directory, 'k6'))
     const metrics = join(directory, 'metrics.prom')
     const trace = join(directory, 'trace.json')
     const script = `
-      import { discoverK6Suites } from ${JSON.stringify(k6Entry)}
-      await discoverK6Suites({ profiles: 'k6', project: 'p', root: ${JSON.stringify(directory)} })
+      import { TiaCore } from ${JSON.stringify(coreEntry)}
+      await new TiaCore({ files: [], root: ${JSON.stringify(directory)}, runner: 'node' }).prepare()
       process.exit(0)
     `
     const result = spawnSync(

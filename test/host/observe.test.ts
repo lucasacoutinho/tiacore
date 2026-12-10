@@ -137,6 +137,17 @@ describe('redactUrl', () => {
 
 describe('observeLayer', () => {
   test('names an absent devtools server without its credentials', async () => {
+    const { createServer } = await import('node:net')
+    const unusedPort = await new Promise<number>((resolve, reject) => {
+      const server = createServer()
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => {
+        const address = server.address()
+        const port =
+          address !== null && typeof address === 'object' ? address.port : 0
+        server.close((error) => (error ? reject(error) : resolve(port)))
+      })
+    })
     const written: string[] = []
     const write = process.stderr.write.bind(process.stderr)
     process.stderr.write = (chunk: string | Uint8Array) => {
@@ -145,7 +156,9 @@ describe('observeLayer', () => {
     }
     try {
       const runtime = ManagedRuntime.make(
-        observeLayer({ devtools: 'ws://ops:devtools-secret@localhost:1' }),
+        observeLayer({
+          devtools: `ws://ops:devtools-secret@127.0.0.1:${unusedPort}`,
+        }),
       )
       await runtime.runPromise(Effect.void)
       await runtime.dispose()
@@ -153,7 +166,7 @@ describe('observeLayer', () => {
       process.stderr.write = write
     }
     expect(written.join('')).toContain(
-      'no devtools server at ws://<redacted>@localhost:1',
+      `no devtools server at ws://<redacted>@127.0.0.1:${unusedPort}`,
     )
     expect(written.join('')).not.toContain('devtools-secret')
   })

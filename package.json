@@ -1,8 +1,8 @@
 {
   "name": "@lucasacoutinho/tiacore",
-  "version": "2.3.0",
+  "version": "3.0.0-alpha.0",
   "private": false,
-  "description": "Runner-neutral test impact analysis for JavaScript, browser, native, and load-test suites",
+  "description": "Runner-neutral test impact analysis for TypeScript, JavaScript, and browser test suites",
   "keywords": [
     "bun",
     "coverage",
@@ -71,18 +71,6 @@
       "types": "./dist/entries/conformance.d.ts",
       "default": "./dist/entries/conformance.js"
     },
-    "./gradle": {
-      "types": "./dist/entries/gradle.d.ts",
-      "default": "./dist/entries/gradle.js"
-    },
-    "./maestro": {
-      "types": "./dist/entries/maestro.d.ts",
-      "default": "./dist/entries/maestro.js"
-    },
-    "./k6": {
-      "types": "./dist/entries/k6.d.ts",
-      "default": "./dist/entries/k6.js"
-    },
     "./bun": {
       "types": "./dist/entries/bun.d.ts",
       "default": "./dist/entries/bun.js"
@@ -124,10 +112,8 @@
     "check:architecture": "archer check --reporter agent",
     "check:package": "npm run build && publint && attw --pack . --profile esm-only",
     "check:proofs": "cd proofs && lake build --wfail && lake exe tia-axioms && cd .. && node proofs/selection-vectors.ts check && node proofs/selection-vectors.ts fuzz 20000",
-    "check:vectors": "node sdks/protocol-vectors.ts check",
-    "check:python": "python3 -B -m unittest discover -s sdks/python/tests -v",
-    "check:go": "cd sdks/go && go test -count=1 ./... && go vet ./...",
-    "release:check": "npm run check && npm run check:architecture && npm run check:package && npm run check:perf && npm run check:proofs && npm run check:vectors && npm run check:python && npm run check:go && npm audit --omit=dev && npm pack --dry-run",
+    "check:vectors": "node scripts/protocol-vectors.ts check",
+    "release:check": "npm run check && npm run check:architecture && npm run check:package && npm run check:perf && npm run check:proofs && npm run check:vectors && npm audit --omit=dev && npm pack --dry-run",
     "prepare": "node prepare.mjs",
     "gate": "npm run fmt:check && npm run lint && npm run typecheck && npm run test && npm run check:architecture",
     "check:perf": "npm run build && vitest run --config vitest.perf.config.ts",
@@ -144,8 +130,7 @@
     "istanbul-reports": "^3.2.0",
     "picomatch": "^4.0.7",
     "tinyglobby": "^0.2.17",
-    "ws": "^8.23.0",
-    "yaml": "^2.9.1"
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
