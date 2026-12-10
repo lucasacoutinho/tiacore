@@ -1,11 +1,13 @@
 #![no_std]
+// Guarded subtractions stay call-free in MIR for Anneal Profile v1.
+#![allow(clippy::implicit_saturating_sub)]
 
 //! Zero-dependency scalar decision kernels for tiacore.
 //!
 //! Every public function here stays inside Anneal's scalar MIR profile
 //! (pointer-free, panic-free, overflow-free, no heap allocation, no returning
-//! function calls) so `cargo anneal verify` can check the compiled `rustc` MIR
-//! directly in Lean 4.
+//! function calls) with compact acyclic MIR so `cargo anneal verify` proves
+//! whole-crate UB-freedom, termination, and functional contracts in Lean 4.
 
 // Admission gate denial codes (mirrors `proofs/Tia/Gate.lean`).
 pub const GATE_ADMITTED: u8 = 0;
@@ -65,28 +67,26 @@ pub fn gate_denial(
     environment_match: bool,
     changes_available: bool,
 ) -> u8 {
-    if fresh {
-        GATE_FRESH
-    } else if !has_baseline {
-        GATE_NO_GRAPH
-    } else if !complete {
-        GATE_INCOMPLETE
-    } else if coverage_requested && !coverage_complete {
-        GATE_COVERAGE_INCOMPLETE
-    } else if !fingerprint_match {
-        GATE_FINGERPRINT
-    } else if !environment_match {
-        GATE_ENVIRONMENT
-    } else if !changes_available {
-        GATE_CHANGES_UNAVAILABLE
-    } else {
-        GATE_ADMITTED
-    }
+    let cov_missing = (coverage_requested as u8) * ((!coverage_complete) as u8);
+    let mut code = GATE_ADMITTED;
+    let b7 = (!changes_available) as u8;
+    code = b7 * GATE_CHANGES_UNAVAILABLE + (1 - b7) * code;
+    let b6 = (!environment_match) as u8;
+    code = b6 * GATE_ENVIRONMENT + (1 - b6) * code;
+    let b5 = (!fingerprint_match) as u8;
+    code = b5 * GATE_FINGERPRINT + (1 - b5) * code;
+    code = cov_missing * GATE_COVERAGE_INCOMPLETE + (1 - cov_missing) * code;
+    let b3 = (!complete) as u8;
+    code = b3 * GATE_INCOMPLETE + (1 - b3) * code;
+    let b2 = (!has_baseline) as u8;
+    code = b2 * GATE_NO_GRAPH + (1 - b2) * code;
+    let b1 = fresh as u8;
+    b1 * GATE_FRESH + (1 - b1) * code
 }
 
 /// Whether a graph may be published (`proofs/Tia/Artifact.lean`: `publishable`).
 pub fn artifact_publishable(complete: bool, partition: bool) -> bool {
-    complete || partition
+    ((complete as u8) | (partition as u8)) != 0
 }
 
 /// Whether a graph may be promoted as a trusted baseline
@@ -97,26 +97,41 @@ pub fn artifact_promotable(
     partition: bool,
     coverage_complete: bool,
 ) -> bool {
-    complete && !partition && (!require_coverage || coverage_complete)
+    let cov_ok = ((!require_coverage) as u8) | (coverage_complete as u8);
+    ((complete as u8) & ((!partition) as u8) & cov_ok) != 0
 }
 
-/// Artifact trust verdict matching `proofs/Tia/Artifact.lean` (`Trust.verdict`)
-/// and `src/engine/artifacts/trust.ts`.
-///
-/// All timestamp checks are written in overflow-free difference form so any
-/// `u64` timestamp combination is safe without wrapping or panicking.
-/// `timestamps_valid` is false whenever `now`, `issued_at`, `expires_at`,
-/// `max_age_ms`, or `not_before_ms` failed to parse (mirroring JS `NaN`).
-#[allow(clippy::too_many_arguments)]
-pub fn artifact_trust_verdict(
-    has_attestation: bool,
-    allow_unsigned: bool,
+/// Evaluates cryptographic and identity binding of an attested artifact in exact
+/// priority order (`TRUST_KEY_UNTRUSTED`..=`TRUST_RUNNER_MISMATCH`, or `TRUST_OK`).
+pub fn artifact_trust_integrity(
     key_known: bool,
     key_usable: bool,
     signature_ok: bool,
     digest_ok: bool,
     identity_ok: bool,
     runner_ok: bool,
+) -> u8 {
+    let mut code = TRUST_OK;
+    let b7 = (!runner_ok) as u8;
+    code = b7 * TRUST_RUNNER_MISMATCH + (1 - b7) * code;
+    let b6 = (!identity_ok) as u8;
+    code = b6 * TRUST_IDENTITY_MISMATCH + (1 - b6) * code;
+    let b5 = (!digest_ok) as u8;
+    code = b5 * TRUST_DIGEST_MISMATCH + (1 - b5) * code;
+    let b4 = (!signature_ok) as u8;
+    code = b4 * TRUST_BAD_SIGNATURE + (1 - b4) * code;
+    let b3 = (!key_usable) as u8;
+    code = b3 * TRUST_KEY_INVALID + (1 - b3) * code;
+    let b2 = (!key_known) as u8;
+    b2 * TRUST_KEY_UNTRUSTED + (1 - b2) * code
+}
+
+/// Evaluates the primary validity window of an artifact attestation in exact priority order
+/// (`TRUST_NOT_YET_VALID`, `TRUST_EXPIRED`, `TRUST_BAD_WINDOW`, or `TRUST_OK`).
+///
+/// Overflow-free for all `u64` timestamps; invalid/NaN timestamps fail closed.
+#[allow(clippy::too_many_arguments)]
+pub fn artifact_trust_validity(
     now_ms: u64,
     issued_at_ms: u64,
     expires_at_ms: u64,
@@ -124,70 +139,106 @@ pub fn artifact_trust_verdict(
     now_valid: bool,
     issued_valid: bool,
     expires_valid: bool,
+) -> u8 {
+    let future_delta = if issued_at_ms >= now_ms {
+        issued_at_ms - now_ms
+    } else {
+        0
+    };
+    let not_yet = ((!now_valid) as u8) | ((!issued_valid) as u8) | ((future_delta > skew_ms) as u8);
+    let expired = ((!expires_valid) as u8) | ((now_ms >= expires_at_ms) as u8);
+    let bad_win = (issued_at_ms >= expires_at_ms) as u8;
+
+    let mut code = TRUST_OK;
+    code = bad_win * TRUST_BAD_WINDOW + (1 - bad_win) * code;
+    code = expired * TRUST_EXPIRED + (1 - expired) * code;
+    not_yet * TRUST_NOT_YET_VALID + (1 - not_yet) * code
+}
+
+/// Evaluates policy age and not-before bounds of an artifact attestation in exact priority order
+/// (`TRUST_TOO_OLD`, `TRUST_PREDATES_POLICY`, or `TRUST_OK`).
+///
+/// Overflow-free for all `u64` timestamps; invalid policy bounds fail closed when enabled.
+#[allow(clippy::too_many_arguments)]
+pub fn artifact_trust_age(
+    now_ms: u64,
+    issued_at_ms: u64,
+    max_age_ms: u64,
+    not_before_ms: u64,
     has_max_age: bool,
     max_age_valid: bool,
-    max_age_ms: u64,
     has_not_before: bool,
     not_before_valid: bool,
-    not_before_ms: u64,
+) -> u8 {
+    let age_delta = if now_ms >= issued_at_ms {
+        now_ms - issued_at_ms
+    } else {
+        0
+    };
+    let too_old =
+        (has_max_age as u8) & (((!max_age_valid) as u8) | ((age_delta > max_age_ms) as u8));
+    let predates = (has_not_before as u8)
+        & (((!not_before_valid) as u8) | ((issued_at_ms < not_before_ms) as u8));
+
+    let code = predates * TRUST_PREDATES_POLICY;
+    too_old * TRUST_TOO_OLD + (1 - too_old) * code
+}
+
+/// Combines unsigned policy, `integrity_code` (from `artifact_trust_integrity`),
+/// `validity_code` (from `artifact_trust_validity`), `age_code` (from `artifact_trust_age`),
+/// and promotion/producer/source checks into the final trust verdict
+/// (`proofs/Tia/Artifact.lean`: `Trust.verdict`).
+#[allow(clippy::too_many_arguments)]
+pub fn artifact_trust_verdict(
+    has_attestation: bool,
+    allow_unsigned: bool,
+    integrity_code: u8,
+    validity_code: u8,
+    age_code: u8,
     require_promoted: bool,
     promoted: bool,
     producer_ok: bool,
     source_ok: bool,
 ) -> u8 {
-    if !has_attestation {
-        if allow_unsigned {
-            TRUST_OK
-        } else {
-            TRUST_NO_ATTESTATION
-        }
-    } else if !key_known {
-        TRUST_KEY_UNTRUSTED
-    } else if !key_usable {
-        TRUST_KEY_INVALID
-    } else if !signature_ok {
-        TRUST_BAD_SIGNATURE
-    } else if !digest_ok {
-        TRUST_DIGEST_MISMATCH
-    } else if !identity_ok {
-        TRUST_IDENTITY_MISMATCH
-    } else if !runner_ok {
-        TRUST_RUNNER_MISMATCH
-    } else if !now_valid
-        || !issued_valid
-        || (issued_at_ms > now_ms && issued_at_ms - now_ms > skew_ms)
-    {
-        TRUST_NOT_YET_VALID
-    } else if !expires_valid || now_ms >= expires_at_ms {
-        TRUST_EXPIRED
-    } else if issued_at_ms >= expires_at_ms {
-        TRUST_BAD_WINDOW
-    } else if has_max_age
-        && (!max_age_valid || (now_ms > issued_at_ms && now_ms - issued_at_ms > max_age_ms))
-    {
-        TRUST_TOO_OLD
-    } else if has_not_before && (!not_before_valid || issued_at_ms < not_before_ms) {
-        TRUST_PREDATES_POLICY
-    } else if require_promoted && !promoted {
-        TRUST_NOT_PROMOTED
-    } else if !producer_ok {
-        TRUST_PRODUCER_UNTRUSTED
-    } else if !source_ok {
-        TRUST_SOURCE_UNTRUSTED
+    let mut policy_code = TRUST_OK;
+    let b_src = (!source_ok) as u8;
+    policy_code = b_src * TRUST_SOURCE_UNTRUSTED + (1 - b_src) * policy_code;
+    let b_prod = (!producer_ok) as u8;
+    policy_code = b_prod * TRUST_PRODUCER_UNTRUSTED + (1 - b_prod) * policy_code;
+    let b_prom = (require_promoted as u8) * ((!promoted) as u8);
+    policy_code = b_prom * TRUST_NOT_PROMOTED + (1 - b_prom) * policy_code;
+
+    let after_age = if age_code != TRUST_OK {
+        age_code
     } else {
-        TRUST_OK
+        policy_code
+    };
+    let after_val = if validity_code != TRUST_OK {
+        validity_code
+    } else {
+        after_age
+    };
+    let after_int = if integrity_code != TRUST_OK {
+        integrity_code
+    } else {
+        after_val
+    };
+    if !has_attestation {
+        (!allow_unsigned) as u8
+    } else {
+        after_int
     }
 }
 
 /// Whether a cached test outcome may be replayed (`proofs/Tia/Replay.lean`).
 pub fn replayable(state: u8, selected_item: bool, selected_group: bool) -> bool {
-    state != STATE_FAILED && !selected_item && !selected_group
+    (((state != STATE_FAILED) as u8) & ((!selected_item) as u8) & ((!selected_group) as u8)) != 0
 }
 
 /// Whether a cached test must execute (`proofs/Tia/Replay.lean`).
 /// Always exact logical negation of `replayable`.
 pub fn must_run(state: u8, selected_item: bool, selected_group: bool) -> bool {
-    state == STATE_FAILED || selected_item || selected_group
+    (((state == STATE_FAILED) as u8) | (selected_item as u8) | (selected_group as u8)) != 0
 }
 
 /// Suite-granular outcome agreement for one suite (`proofs/Tia/Verdict.lean`).
@@ -202,18 +253,16 @@ pub fn suite_outcome_agree(
     full_outcome: u8,
     full_in_scope: bool,
 ) -> bool {
-    let sel_has = sel_ran || sel_in_scope;
-    let full_has = full_ran || full_in_scope;
-    if !sel_has || !full_has {
-        return false;
-    }
+    let sel_has = (sel_ran as u8) | (sel_in_scope as u8);
+    let full_has = (full_ran as u8) | (full_in_scope as u8);
     let sel_eff = if sel_ran { sel_outcome } else { OUTCOME_PASSED };
     let full_eff = if full_ran {
         full_outcome
     } else {
         OUTCOME_PASSED
     };
-    sel_eff == full_eff && (sel_eff == OUTCOME_PASSED || sel_eff == OUTCOME_FAILED)
+    let known = ((sel_eff == OUTCOME_PASSED) as u8) | ((sel_eff == OUTCOME_FAILED) as u8);
+    (sel_has & full_has & ((sel_eff == full_eff) as u8) & known) != 0
 }
 
 /// Overall verification verdict (`proofs/Tia/Verdict.lean`: `Compare.verified`).
@@ -226,47 +275,39 @@ pub fn verdict_verified(
     coverage_checked: bool,
     coverage_eq: bool,
 ) -> bool {
-    missed_count == 0
-        && sel_complete
-        && full_complete
-        && outcomes_eq
-        && deps_eq
-        && (!coverage_checked || coverage_eq)
+    let cov_ok = ((!coverage_checked) as u8) | (coverage_eq as u8);
+    (((missed_count == 0) as u8)
+        & (sel_complete as u8)
+        & (full_complete as u8)
+        & (outcomes_eq as u8)
+        & (deps_eq as u8)
+        & cov_ok)
+        != 0
 }
 
 /// Coarse group residue predicate (`proofs/Tia/Model.lean`: `Problem.residue`).
 pub fn is_residue(in_coarse: bool, exact: bool, any_member_has_dep: bool) -> bool {
-    in_coarse && (!exact || !any_member_has_dep)
+    ((in_coarse as u8) & (((!exact) as u8) | ((!any_member_has_dep) as u8))) != 0
 }
 
 /// Selection trip-wire classification for one changed path (`proofs/Tia/Model.lean`).
 pub fn change_trip_kind(is_structural: bool, on_unknown_full: bool, is_known: bool) -> u8 {
-    if is_structural {
-        TRIP_STRUCTURAL
-    } else if on_unknown_full && !is_known {
-        TRIP_UNKNOWN
-    } else {
-        TRIP_NONE
-    }
+    let unknown_trip = (on_unknown_full as u8) & ((!is_known) as u8);
+    let s = is_structural as u8;
+    s * TRIP_STRUCTURAL + (1 - s) * (unknown_trip * TRIP_UNKNOWN)
 }
 
 /// Single-counter monotonic delta step (`proofs/Tia/Window.lean`: `Cov.delta`).
-/// Written without `saturating_sub` to keep MIR call-free for Anneal Profile v1.
-#[allow(clippy::implicit_saturating_sub)]
 pub fn counter_delta(prev: u64, next: u64) -> u64 {
-    if next >= prev {
-        next - prev
-    } else {
-        0
-    }
+    if next >= prev { next - prev } else { 0 }
 }
 
 /// Overflow-free archive entry admission check matching `src/engine/artifacts/archive.ts`.
 ///
 /// Charges `max(compressed, declared)` against both `entry_limit` and the
 /// remaining `max_expanded - used_expanded` budget, and rejects entries above
-/// `ratio_floor` whose `declared > compressed * max_ratio` without ever
-/// overflowing `u64` multiplication.
+/// `ratio_floor` whose `declared > compressed * max_ratio` using exact `u128`
+/// widening multiplication (zero overflow, zero division).
 #[allow(clippy::too_many_arguments)]
 pub fn archive_entry_allowed(
     listed: u64,
@@ -279,31 +320,23 @@ pub fn archive_entry_allowed(
     ratio_floor: u64,
     max_ratio: u64,
 ) -> bool {
-    if listed > max_entries {
-        return false;
-    }
     let charged = if compressed >= declared {
         compressed
     } else {
         declared
     };
-    if charged > entry_limit {
-        return false;
-    }
-    if used_expanded > max_expanded || charged > max_expanded - used_expanded {
-        return false;
-    }
-    if declared > ratio_floor {
-        if max_ratio == 0 || compressed == 0 {
-            return false;
-        }
-        let q = declared / max_ratio;
-        let r = declared % max_ratio;
-        if q > compressed || (q == compressed && r != 0) {
-            return false;
-        }
-    }
-    true
+    let remaining = if max_expanded >= used_expanded {
+        max_expanded - used_expanded
+    } else {
+        0
+    };
+    let basic_ok = ((listed <= max_entries) as u8)
+        & ((charged <= entry_limit) as u8)
+        & ((used_expanded <= max_expanded) as u8)
+        & ((charged <= remaining) as u8);
+    let ratio_limit = (compressed as u128) * (max_ratio as u128);
+    let ratio_ok = ((declared <= ratio_floor) as u8) | (((declared as u128) <= ratio_limit) as u8);
+    (basic_ok & ratio_ok) != 0
 }
 
 #[cfg(test)]
@@ -350,7 +383,6 @@ mod tests {
 
     #[test]
     fn archive_budget_blocks_forged_zero_declared_and_high_ratio() {
-        // Stored entry with declared=0, compressed=25MiB exceeds 20MiB cap.
         assert!(!archive_entry_allowed(
             1,
             10_000,
@@ -362,7 +394,6 @@ mod tests {
             1024 * 1024,
             500,
         ));
-        // Ratio 501x above 1MiB floor rejected without u64 overflow even near u64::MAX.
         assert!(!archive_entry_allowed(
             1,
             10_000,
@@ -385,7 +416,6 @@ mod tests {
             1024 * 1024,
             500,
         ));
-        // Extreme u64::MAX inputs do not panic or wrap.
         assert!(!archive_entry_allowed(
             1,
             u64::MAX,
@@ -403,22 +433,57 @@ mod tests {
     fn trust_verdict_enforces_unsigned_and_digest_before_expiry() {
         assert_eq!(
             artifact_trust_verdict(
-                false, false, false, false, false, false, false, false, 10, 5, 20, 3, true, true,
-                true, false, true, 0, false, true, 0, true, true, true, true,
+                false, false, TRUST_OK, TRUST_OK, TRUST_OK, false, false, false, false
             ),
             TRUST_NO_ATTESTATION
         );
         assert_eq!(
             artifact_trust_verdict(
-                true, false, true, true, true, false, true, true, 25, 5, 20, 3, true, true, true,
-                false, true, 0, false, true, 0, true, true, true, true,
+                false, true, TRUST_OK, TRUST_OK, TRUST_OK, false, false, false, false
+            ),
+            TRUST_OK
+        );
+        let bad_digest = artifact_trust_integrity(true, true, true, false, true, true);
+        assert_eq!(bad_digest, TRUST_DIGEST_MISMATCH);
+        let expired_val = artifact_trust_validity(25, 5, 20, 3, true, true, true);
+        assert_eq!(expired_val, TRUST_EXPIRED);
+        let age_too_old = artifact_trust_age(100, 10, 50, 0, true, true, false, false);
+        assert_eq!(age_too_old, TRUST_TOO_OLD);
+        assert_eq!(
+            artifact_trust_verdict(
+                true,
+                false,
+                bad_digest,
+                expired_val,
+                age_too_old,
+                true,
+                true,
+                true,
+                true
             ),
             TRUST_DIGEST_MISMATCH
         );
         assert_eq!(
             artifact_trust_verdict(
-                true, false, true, true, true, true, true, true, 10, 5, 20, 3, true, true, true,
-                false, true, 0, false, true, 0, true, true, true, true,
+                true,
+                false,
+                TRUST_OK,
+                expired_val,
+                age_too_old,
+                true,
+                true,
+                true,
+                true
+            ),
+            TRUST_EXPIRED
+        );
+        let good_val = artifact_trust_validity(10, 5, 20, 3, true, true, true);
+        let good_age = artifact_trust_age(10, 5, 0, 0, false, false, false, false);
+        assert_eq!(good_val, TRUST_OK);
+        assert_eq!(good_age, TRUST_OK);
+        assert_eq!(
+            artifact_trust_verdict(
+                true, false, TRUST_OK, good_val, good_age, true, true, true, true
             ),
             TRUST_OK
         );
