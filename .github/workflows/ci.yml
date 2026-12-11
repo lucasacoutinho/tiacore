@@ -10,6 +10,168 @@ permissions:
   contents: read
 
 jobs:
+  rust-static:
+    name: Rust static checks and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --exclude tiacore-ephyra
+
+  anneal:
+    name: Anneal scalar proofs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: proofs
+          auto-config: false
+          use-github-cache: false
+      - name: Set up the Bubblewrap sandbox
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap apparmor-profiles
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns && $(sysctl -n kernel.apparmor_restrict_unprivileged_userns) == 1 ]]; then
+            sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          fi
+      - run: cargo install --locked cargo-anneal --version 0.2.0-alpha.16
+      - run: cargo anneal setup
+      - run: cargo anneal verify --manifest-path crates/tiacore-scalar/Cargo.toml --proof-dir proofs/anneal --receipt-out proofs/anneal/receipt.json
+      - name: Require an untainted crate receipt
+        run: |
+          jq -e '.schema_version == 3 and .status == "crate_verified" and .taint_reasons == [] and .elaboration_sandbox == "linux_bwrap"' \
+            proofs/anneal/receipt.json
+
+  verus:
+    name: Verus core proofs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Verus
+        env:
+          VERUS_VERSION: 0.2026.12.06.d8ac11a
+        run: |
+          archive="$RUNNER_TEMP/verus-$VERUS_VERSION-x86-linux.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/verus-lang/verus/releases/download/release/$VERUS_VERSION/${archive##*/}" \
+            --output "$archive"
+          echo "48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e  $archive" | sha256sum --check
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/verus-x86-linux" >> "$GITHUB_PATH"
+      - name: Reject unchecked Verus proofs
+        run: |
+          if git grep -n -E '\b(external_body|(admit|assume)[[:space:]]*\()' -- crates/tiacore-core/src; then
+            echo "::error::Verus proof contains external_body, admit(), or assume()"
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+      - run: cargo verus verify -p tiacore-core
+
+  proofs:
+    name: Lean proofs and selection vectors
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          cache: npm
+          node-version: 26
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: proofs
+          build: 'false'
+      - run: npm ci
+      - run: npm run check:proofs
+
+  ephyra:
+    name: Ephyra coverage-guided properties
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install --locked ephyra-cli --version 0.0.1
+      - run: ephyra check -- -p tiacore-ephyra --features coverage
+      - run: ephyra test -p tiacore-ephyra --features coverage
+
+  tear:
+    name: Tear deterministic tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          cache: npm
+          node-version: 26
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: npm ci
+      - run: npm install --no-save --ignore-scripts @anomaly/tear@0.3.0
+      - run: npm run build
+      - run: npx tear test crates/tiacore-tear-host --runs 100
+      - run: npx tear test --runs 50
+        working-directory: test/tear
+
+  build-native:
+    name: Native build / ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-apple-darwin
+            runner: macos-15
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: actions/setup-node@v7
+        with:
+          cache: npm
+          node-version: 26
+      - run: npm ci
+      # The loader expects napi's default index.<platform>.node names.
+      - run: >-
+          npx napi build --platform --release --binary-only --target ${{ matrix.target }} --manifest-path crates/tiacore-napi/Cargo.toml --output-dir
+          dist/native
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/native/*.node
+          if-no-files-found: error
+
   # Formatting, lint, types, architecture and package contents do not depend
   # on the Node version, so they run once instead of on every test leg.
   static:
@@ -17,6 +179,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v7
         with:
           cache: npm
@@ -27,6 +191,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run check:architecture
       - run: npm run check:package
+      - run: npm run check:vectors
 
   check:
     name: Check / Node ${{ matrix.node }}
@@ -40,6 +205,8 @@ jobs:
           - 26
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v7
         with:
           cache: npm
@@ -64,25 +231,11 @@ jobs:
           - 26
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v7
         with:
           cache: npm
           node-version: ${{ matrix.node }}
       - run: npm ci
       - run: npm run check:perf
-
-  proofs:
-    name: Lean proofs
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          cache: npm
-          node-version: 26
-      - run: npm ci
-      - uses: leanprover/lean-action@v1
-        with:
-          lake-package-directory: proofs
-          build-args: --wfail
-      - run: npm run check:proofs

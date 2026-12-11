@@ -9,42 +9,101 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: npm-publish-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
+  build-native:
+    name: Native build / ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-apple-darwin
+            runner: macos-15
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: npm ci
+      - run: >-
+          npx napi build --platform --release --binary-only --target ${{ matrix.target }} --manifest-path crates/tiacore-napi/Cargo.toml --output-dir
+          dist/native
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/native/*.node
+          if-no-files-found: error
+
   publish:
+    needs: build-native
     runs-on: ubuntu-latest
     environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TIACORE_SKIP_NATIVE_BUILD: '1'
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
       - uses: actions/setup-node@v7
         with:
-          cache: npm
           node-version: 26
+          package-manager-cache: false
           registry-url: https://registry.npmjs.org
       - run: npm install --global npm@^11.15.0
-      - uses: actions/setup-go@v7
-        with:
-          go-version: '1.27.x'
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.14'
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
       - uses: leanprover/lean-action@v1
         with:
           lake-package-directory: proofs
-          build-args: --wfail
+          build: 'false'
+          use-github-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: dist/native
+          merge-multiple: true
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --exclude tiacore-ephyra
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run release:check
+      - name: Verify all native binaries survived the release build
+        run: |
+          for platform in linux-x64-gnu linux-arm64-gnu darwin-arm64 darwin-x64 win32-x64-msvc; do
+            binary="dist/native/index.$platform.node"
+            if [[ ! -s "$binary" ]]; then
+              echo "::error::Missing or empty native binary: $binary"
+              exit 1
+            fi
+          done
       - name: Publish the checked commit
         run: |
           version=$(jq -er .version package.json)
@@ -55,7 +114,11 @@ jobs:
           metadata=$(curl --fail --silent --show-error --retry 3 https://registry.npmjs.org/@lucasacoutinho%2ftiacore)
           published=$(jq -r --arg v "$version" '.versions | has($v)' <<< "$metadata")
           if [[ "$published" == false ]]; then
-            npm publish
+            if [[ "$version" == *-* ]]; then
+              npm publish --tag next
+            else
+              npm publish
+            fi
           elif ! jq -e --arg v "$version" --arg sha "$(git rev-parse HEAD)" '.versions[$v].gitHead == $sha' <<< "$metadata" >/dev/null; then
             echo "::error::npm already has $version from another commit"
             exit 1
