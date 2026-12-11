@@ -239,6 +239,9 @@ jobs:
       - run: npm run check:platform-packages
         env:
           TIACORE_SKIP_NATIVE_BUILD: '1'
+      - run: npm run check:standalone-archives
+        env:
+          TIACORE_SKIP_NATIVE_BUILD: '1'
       - run: npm run check:vectors
 
   check:

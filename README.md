@@ -1,17 +1,35 @@
 # tiacore
 
-tiacore selects the tests a change can affect in TypeScript, JavaScript, and
-browser test suites. A full run records dependencies and outcomes. Later runs
-execute affected tests and reuse cached results where the adapter supports
-replay. Missing or uncertain evidence triggers a full run.
+tiacore selects the tests a change can affect. Its Rust engine uses the
+dependencies each runner records to select test cases, files, or whole suites.
+Adapters that support replay also reuse cached outcomes. Missing or uncertain
+evidence triggers a full run.
 
 ## Quick start
 
-Install tiacore with Node.js 22.12 or later in the 22.x line, or Node.js 24 or
-later, including 26.
+### Standalone CLI binary
+
+Go, pytest, Cargo, Gradle, Maestro, and k6 need no Node.js installation. Install
+the runner and the standalone `tiacore` binary. On Linux with glibc or macOS,
+run the installer from a source checkout.
 
 ```sh
-npm install -D @lucasacoutinho/tiacore
+TIACORE_VERSION=3.0.0-rc.2 sh scripts/install.sh
+export PATH="$HOME/.local/bin:$PATH"
+tiacore --version
+```
+
+The installer checks the tarball against `SHA256SUMS.txt` from
+[GitHub Releases](https://github.com/lucasacoutinho/tiacore/releases). For a
+manual install, verify the `.tar.gz` or Windows `.zip` against the same file.
+Put the extracted `bin` directory on `PATH`.
+
+### Set up Vitest with npm
+
+Use Node.js 22.12 or later in the 22.x line, or Node.js 24 or later.
+
+```sh
+npm install -D @lucasacoutinho/tiacore@3.0.0-rc.2
 ```
 
 Add the plugin to `vitest.config.ts`.
@@ -52,15 +70,22 @@ dependencies, or complete coverage differ. See the
 
 ## Supported runners
 
-| Runner                                 | Entry point                          | Selection                                                                      |
-| -------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------ |
-| Vitest                                 | `@lucasacoutinho/tiacore/vitest`     | Test cases, with whole-file fallback for concurrent cases                      |
-| Playwright                             | `@lucasacoutinho/tiacore/playwright` | Spec files from browser and fixture evidence                                   |
-| `node:test`                            | `@lucasacoutinho/tiacore/node`       | Test cases, with precise discovery on Node.js 22.15 and newer                  |
-| `bun:test`                             | `@lucasacoutinho/tiacore/bun`        | Test cases from isolated LCOV observations                                     |
-| Go (`go test`)                         | `tiacore go`, `sdks/go`              | Test and compile-only Go packages via `go list` and the Rust engine            |
-| Python (`pytest`)                      | `tiacore-pytest`, `pytest --tia`     | Test files via PEP 669 `sys.monitoring` tracing (`settrace` fallback) and Rust |
-| Custom JavaScript or TypeScript runner | `@lucasacoutinho/tiacore/adapter`    | Test cases from the adapter's runtime observations                             |
+The table lists the entry points for 3.0.0-rc.2. Run `tiacore --help` to see
+which native commands your binary provides.
+
+| Runner                                 | Entry point                                     | Selection                                                          |
+| -------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------ |
+| Vitest                                 | `@lucasacoutinho/tiacore/vitest`                | Test cases, with whole-file fallback for concurrent cases          |
+| Playwright                             | `@lucasacoutinho/tiacore/playwright`            | Spec files from browser and fixture evidence                       |
+| `node:test`                            | `@lucasacoutinho/tiacore/node`                  | Test cases, with precise discovery on Node.js 22.15 and newer      |
+| `bun:test`                             | `@lucasacoutinho/tiacore/bun`                   | Test cases from isolated LCOV observations                         |
+| Go (`go test`)                         | `tiacore go`, [Go SDK](sdks/go)                 | Packages from `go list`, including packages without tests          |
+| Python (pytest)                        | [`tiacore-pytest`](sdks/python), `pytest --tia` | Test files from traced dependencies and static imports             |
+| Cargo                                  | `tiacore cargo`                                 | Workspace packages and their dependencies from `cargo metadata`    |
+| Gradle with JUnit                      | `tiacore gradle`                                | Java and Kotlin test classes, with outcomes from JUnit XML reports |
+| Maestro                                | `tiacore maestro`                               | YAML flows that reference changed flows, scripts, or media         |
+| k6                                     | `tiacore k6`                                    | Profiles that import changed local modules                         |
+| Custom JavaScript or TypeScript runner | `@lucasacoutinho/tiacore/adapter`               | Test cases from the adapter's runtime observations                 |
 
 For a custom suite-level adapter, use the
 [runner-neutral protocol](docs/protocol/protocol-v1.md). Use
@@ -78,8 +103,8 @@ expose the ESM package API. The package has no Effect dependency. Its four
 direct npm runtime dependencies are `istanbul-lib-coverage`,
 `istanbul-lib-instrument`, `istanbul-lib-report`, and `istanbul-reports`.
 
-The npm package ships native binaries for Linux x64 and arm64 with glibc, macOS
-arm64 and x64, and Windows x64 with MSVC. See
+Five optional npm packages supply the addon and CLI for Linux x64 and arm64 with
+glibc, macOS arm64 and x64, and Windows x64 with MSVC. See
 [native addon loading](docs/public-api.md#native-addon-loading) for the
 `TIACORE_NATIVE_BINDING` override.
 
@@ -117,7 +142,7 @@ describes what each verification command covers.
 | `npm run check:anneal` | Anneal checks the Rust MIR of the `#![no_std]` `tiacore-scalar` crate against Lean 4 specs. CI requires an untainted Receipt v3 from `linux_bwrap`.                |
 | `npm run check:verus`  | Verus checks `tiacore-core` with SMT. The gate reports 181 verified and 0 errors. CI rejects `external_body`, `admit()`, and `assume()` in the crate source.       |
 | `npm run check:proofs` | Builds and audits the Lean 4 proofs in `proofs/Tia/`, checks 500 selection vectors, and compares Rust with Lean on 20,000 generated cases.                         |
-| `npm run test:ephyra`  | Checks 20 generators and runs 56 coverage-guided properties in `tiacore-ephyra`.                                                                                   |
+| `npm run test:ephyra`  | Checks generators and runs 56 coverage-guided properties in `tiacore-ephyra`.                                                                                      |
 | `npm run test:tear`    | Replays pinned tokens in `tear.pins.json` (`--twice`), then runs seven Rust suites and three TypeScript suites (including multi-process concurrent store commits). |
 
 ## Documentation

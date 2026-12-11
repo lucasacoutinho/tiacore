@@ -1,6 +1,6 @@
 {
   "name": "@lucasacoutinho/tiacore-linux-x64-gnu",
-  "version": "3.0.0-rc.1",
+  "version": "3.0.0-rc.2",
   "description": "Native tiacore addon and CLI for linux-x64-gnu",
   "homepage": "https://github.com/lucasacoutinho/tiacore#readme",
   "bugs": {

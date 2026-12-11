@@ -1,6 +1,6 @@
 {
   "name": "@lucasacoutinho/tiacore",
-  "version": "3.0.0-rc.1",
+  "version": "3.0.0-rc.2",
   "private": false,
   "description": "Runner-neutral test impact analysis for TypeScript, JavaScript, and browser test suites",
   "keywords": [
@@ -114,6 +114,7 @@
     "check:architecture": "archer check --reporter agent",
     "check:package": "npm run build && publint && attw --pack . --profile esm-only",
     "check:platform-packages": "node scripts/stage-platform-packages.ts --smoke",
+    "check:standalone-archives": "node scripts/stage-standalone-archives.ts --smoke",
     "check:proofs": "cd proofs && lake build --wfail && lake exe tia-axioms && cd .. && node proofs/selection-vectors.ts check && node proofs/selection-vectors.ts fuzz-rust 20000",
     "check:vectors": "node scripts/protocol-vectors.ts check",
     "release:check": "npm run check && npm run check:architecture && npm run check:package && npm run check:perf && npm run check:proofs && npm run check:vectors && npm audit --omit=dev && npm pack --dry-run",

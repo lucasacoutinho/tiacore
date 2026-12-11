@@ -3,6 +3,25 @@
 An adapter's capability level specifies the evidence it collects, what it can
 select, and what it can replay.
 
+## Supported adapters
+
+The Rust engine selects work at the granularity each adapter supports. Only the
+runtime adapters replay cached test outcomes.
+
+| Runner            | Entry point                                      | Selection and evidence                                                             |
+| ----------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| Vitest            | `@lucasacoutinho/tiacore/vitest`                 | Test cases with runtime dependencies. Concurrent cases can require a whole file.   |
+| Playwright        | `@lucasacoutinho/tiacore/playwright`             | Spec files with browser and fixture dependencies.                                  |
+| `node:test`       | `@lucasacoutinho/tiacore/node`                   | Named cases with per-case or file-level runtime dependencies.                      |
+| `bun:test`        | `@lucasacoutinho/tiacore/bun`                    | Test cases with isolated LCOV observations.                                        |
+| Go                | `tiacore go`, `sdks/go`                          | Packages, including compile-only packages, from `go list` and local imports.       |
+| Python (pytest)   | `tiacore-pytest`, `pytest --tia`                 | Test files with traced dependencies and static imports.                            |
+| Cargo             | `tiacore cargo`                                  | Workspace packages with transitive dependencies from `cargo metadata`.             |
+| Gradle with JUnit | `tiacore gradle`                                 | Test classes linked to Java and Kotlin sources. JUnit XML reports supply outcomes. |
+| Maestro           | `tiacore maestro`                                | Flows linked by `runFlow`, `runScript`, and `addMedia` references.                 |
+| k6                | `tiacore k6`                                     | Profiles and their transitive local imports.                                       |
+| Custom adapters   | `@lucasacoutinho/tiacore/adapter` or protocol v1 | Test cases with runtime observations or suites with declared dependencies.         |
+
 ## Runtime TIA
 
 A runtime TIA adapter records executed dependencies per test case, selects
@@ -25,15 +44,22 @@ It can supplement that evidence with fixture or import relationships.
 Observed-file selection alone provides neither test-case replay nor
 reconstructed full-suite coverage.
 
-Playwright implements this level. Chromium records executed JavaScript ranges
-through source maps. Other browser engines use broader source-map evidence.
+Playwright and pytest select whole files. Chromium records executed JavaScript
+ranges through source maps. Other browser engines use broader source-map
+evidence. The pytest SDK traces collection, setup, test execution, and teardown.
+It merges these observations with imports found in the Python source.
 
 ## Static impact selection
 
-A custom protocol adapter can discover suites and map source or configuration
-files to them without running those suites. In a static impact plan, a cached
-suite has reusable graph relationships. The plan carries no cached runner
-outcome. See [protocol version 1](../protocol/protocol-v1.md).
+The Go, Cargo, Gradle, Maestro, and k6 adapters map sources and configuration
+files to suites without running the tests. Gradle passes selected class names to
+`--tests`. If k6 cannot resolve the local import graph, it runs all allowed
+profiles.
+
+A custom adapter can supply the same kind of graph through
+[protocol version 1](../protocol/protocol-v1.md). A cached suite in a static
+plan has reusable dependency evidence. The plan carries no cached runner
+outcome.
 
 ## Unsupported runners
 
@@ -52,7 +78,8 @@ A custom adapter can provide runtime selection and replay if it meets the
 - Resource locks constrain scheduling. Dependency edges require separate
   evidence.
 
-The machine-readable contract is
+The machine-readable contract for Vitest, Playwright, `node:test`, and
+`bun:test` is
 [`adapter-capabilities-v1.json`](../protocol/capabilities/adapter-capabilities-v1.json).
 The schema is
 [`tiacore-adapter-capabilities-v1.schema.json`](../protocol/schemas/tiacore-adapter-capabilities-v1.schema.json).

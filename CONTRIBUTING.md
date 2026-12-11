@@ -19,17 +19,21 @@ against [`archer.config.ts`](archer.config.ts). The
 
 ## Run focused checks
 
-| Command                      | What it checks                                                                                               |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `npm run check:architecture` | Archer import boundaries and source rules.                                                                   |
-| `npm run check:package`      | Package build, Publint, and Are The Types Wrong.                                                             |
-| `npm run check:rust`         | Rust formatting, Clippy, and workspace tests excluding `tiacore-ephyra`.                                     |
-| `npm run check:anneal`       | Anneal checks the scalar crate against Lean 4 specs. CI requires an untainted Receipt v3 from `linux_bwrap`. |
-| `npm run check:verus`        | Verus checks `tiacore-core`.                                                                                 |
-| `npm run check:proofs`       | Lean proofs, selection vectors, and Rust differential fuzzing.                                               |
-| `npm run test:ephyra`        | Ephyra generator checks and coverage-guided properties.                                                      |
-| `npm run test:tear`          | Tear simulation suites for the Rust host and TypeScript runners.                                             |
-| `npm run check:perf`         | Performance regression tests.                                                                                |
+| Command                             | What it checks                                                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `npm run check:architecture`        | Archer import boundaries and source rules.                                                                   |
+| `npm run check:package`             | Package build, Publint, and Are The Types Wrong.                                                             |
+| `npm run check:platform-packages`   | Offline installation of the root npm package and the host platform package.                                  |
+| `npm run check:standalone-archives` | Host archive checksum, extracted CLI, and installer on Linux and macOS.                                      |
+| `npm run check:rust`                | Rust formatting, Clippy, and workspace tests excluding `tiacore-ephyra`.                                     |
+| `npm run check:go`                  | Go SDK tests against the native CLI with `go test -race`, followed by `go vet`.                              |
+| `npm run check:python`              | Python SDK tests with the native CLI. Install pytest to include plugin integration tests.                    |
+| `npm run check:anneal`              | Anneal checks the scalar crate against Lean 4 specs. CI requires an untainted Receipt v3 from `linux_bwrap`. |
+| `npm run check:verus`               | Verus checks `tiacore-core`.                                                                                 |
+| `npm run check:proofs`              | Lean proofs, selection vectors, and Rust differential fuzzing.                                               |
+| `npm run test:ephyra`               | Ephyra generator checks and coverage-guided properties.                                                      |
+| `npm run test:tear`                 | Tear simulation suites for the Rust host and TypeScript runners.                                             |
+| `npm run check:perf`                | Performance regression tests.                                                                                |
 
 Use the tool versions and setup in [the CI workflow](.github/workflows/ci.yml)
 for Anneal, Verus, Ephyra, and Tear. Install the Lean toolchain pinned in
@@ -101,4 +105,19 @@ requesting review, run `npm run gate` and `npm run check:package`. For changes
 to runtime support, update the compatibility claims and the corresponding
 checks.
 
-See the [release process](docs/releasing.md) for publication.
+## Prepare a release candidate
+
+1. Match the version in `package.json`, all five `npm/*/package.json` files,
+   `Cargo.toml`, `src/core/version.ts`, and
+   `test/package/stable-release.test.ts`.
+2. Set the PEP 440 version in `sdks/python/pyproject.toml`. For example,
+   `3.0.0-rc.2` becomes `3.0.0rc2`.
+3. Refresh `package-lock.json` with
+   `npm install --package-lock-only --ignore-scripts`. Refresh `Cargo.lock` with
+   `cargo check --workspace --exclude tiacore-ephyra`.
+4. Run `npm run check:go` and `npm run check:python` to test both SDKs.
+5. Run `npm run check:package` to build the CLI. Set
+   `TIACORE_SKIP_NATIVE_BUILD=1` for `npm run check:platform-packages` and
+   `npm run check:standalone-archives` to reuse that build.
+6. Follow the [release process](docs/releasing.md) to check the five standalone
+   CLI archives, the Python wheel and source distribution, and `SHA256SUMS.txt`.

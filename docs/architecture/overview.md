@@ -1,14 +1,16 @@
 # Architecture
 
 The Rust engine plans which tests to run and owns the graph it uses to make that
-decision. TypeScript adapters collect evidence at the runner boundary and call
-the engine through the napi-rs v3 addon. If the evidence cannot justify a skip,
-the engine selects more work.
+decision. TypeScript adapters call the engine through the napi-rs v3 addon. The
+standalone CLI runs the native adapters. The pytest SDK sends dependency graphs
+to the CLI through the JSON protocol. If the evidence cannot justify a skip, the
+engine selects more work.
 
 ## Rust workspace
 
-[`Cargo.toml`](../../Cargo.toml) lists the 12 workspace members. The crates
-separate decisions from file, process, and runner I/O.
+[`Cargo.toml`](../../Cargo.toml) lists 13 workspace crates.
+`cargo metadata --no-deps --format-version 1 | jq '.workspace_members | length'`
+reports the count.
 
 | Crate               | Responsibility                                                                                     |
 | ------------------- | -------------------------------------------------------------------------------------------------- |
@@ -19,6 +21,7 @@ separate decisions from file, process, and runner I/O.
 | `tiacore-artifacts` | Archive encoding, attestations, publication, and artifact restore.                                 |
 | `tiacore-observe`   | Spans, metrics, exporters, devtools, and crash reports.                                            |
 | `tiacore-engine`    | Baseline capture, graph restore, prepare and commit, and framework dependency edges.               |
+| `tiacore-adapters`  | Discovery, selection, and execution for Go, Cargo, Gradle with JUnit, Maestro, and k6.             |
 | `tiacore-assurance` | Differential verification, adapter certification, and workspace scheduling.                        |
 | `tiacore-cli`       | Command parsing and execution.                                                                     |
 | `tiacore-napi`      | Node-API bindings for the native engine and CLI.                                                   |
@@ -85,7 +88,7 @@ to the runtime graph. `npm run check:vectors` checks the protocol vectors.
 | Command                | Boundary                                                                                                                                                                                                                                          |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `npm run check:anneal` | Anneal verifies the MIR of `tiacore-scalar` against the Lean 4 specs in [`proofs/anneal`](../../proofs/anneal). CI checks Receipt v3 for `crate_verified`, an empty `taint_reasons` array, and `linux_bwrap` elaboration.                         |
-| `npm run check:verus`  | Verus checks specifications and proofs in `tiacore-core` with SMT. The gate reports 154 verified and 0 errors. CI also rejects `external_body`, `admit()`, and `assume()` in the crate source.                                                    |
+| `npm run check:verus`  | Verus checks specifications and proofs in `tiacore-core` with SMT. It reports 181 verified and 0 errors. CI rejects `external_body`, `admit()`, and `assume()` in the crate source.                                                               |
 | `npm run check:proofs` | Lean 4 proves properties of the models in [`proofs/Tia`](../../proofs/Tia). The command audits theorem axioms and checks 500 committed vectors against the Lean model and compares the Rust selection kernel with Lean on 20,000 generated cases. |
 | `npm run test:ephyra`  | Ephyra validates generators and explores Rust API behavior with coverage-guided properties, including store, wire, artifact, engine, and assurance behavior.                                                                                      |
 | `npm run test:tear`    | Tear simulates multi-step lifecycles across the Rust host and TypeScript runner suites. A pinned replay exercises the verification bug where a change removes the last dependency edge.                                                           |

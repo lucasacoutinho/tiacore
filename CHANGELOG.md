@@ -5,35 +5,46 @@ follow Semantic Versioning.
 
 ## Unreleased
 
+## 3.0.0-rc.2 - 2026-12-11
+
 ### Added
 
-- Native Rust Go adapter (`crates/tiacore-adapters` and `tiacore go`) plus a
-  thin `sdks/go` (`github.com/lucasacoutinho/tiacore/v3/sdks/go`) wrapper that
-  delegates package discovery, planning, baseline state, streaming result
-  parsing, and verification snapshots to the Rust engine.
-- Rust-backed `tiacore-pytest` (`sdks/python`) with PEP 669 `sys.monitoring`
-  dynamic tracing on Python 3.12+ (`sys.settrace` fallback on 3.10 and 3.11),
-  static AST import merging, automatic Git and filesystem change detection, and
-  a `pytest11` plugin (`pytest --tia`).
-- Five optional platform npm packages (`@lucasacoutinho/tiacore-<triple>`)
-  shipping both the `napi-rs` addon and the standalone Rust `tiacore` CLI
-  binary, plus `resolveNativeCliPath()` and cross-platform CI smoke legs.
-- Multi-process concurrent store and lock-reclaim Tear suite
-  (`test/tear/concurrent-store.tear.ts`) and pinned regression replay script
-  (`scripts/check-tear-pins.ts`).
+- The Rust adapter for `tiacore cargo` uses `cargo metadata` to select affected
+  workspace packages for `cargo test`.
+- The Gradle, Maestro, and k6 adapters use only Rust. `tiacore gradle` selects
+  test classes and reads JUnit XML reports. `tiacore maestro` selects flows and
+  `tiacore k6` selects profiles. None of these commands requires Node.js.
+- The native `tiacore go` adapter discovers packages, runs `go test`, and
+  records verification snapshots. The Go SDK in `sdks/go` delegates to this
+  command.
+- The `tiacore-pytest` runner and the `pytest11` plugin (`pytest --tia`) use the
+  Rust engine to select test files. The SDK combines static imports with dynamic
+  traces from PEP 669 `sys.monitoring` on Python 3.12+ or `sys.settrace` on
+  Python 3.10 and 3.11.
+- Five optional npm packages ship the napi-rs addon and the standalone `tiacore`
+  binary. `resolveNativeCliPath()` returns the path to the binary.
+- GitHub Releases include four CLI tarballs, a Windows ZIP, the `tiacore-pytest`
+  wheel and source distribution, and `SHA256SUMS.txt`. `scripts/install.sh`
+  verifies and installs the CLI on Linux and macOS.
+- Tear runs a multi-process deterministic simulation of concurrent commits and
+  lock recovery in `test/tear/concurrent-store.tear.ts`.
+  `scripts/check-tear-pins.ts` replays the tokens in `tear.pins.json`.
+- CI runs native smoke tests on macOS arm64, Windows x64, and Linux arm64. The
+  static checks also test the standalone archive and installer on Linux x64.
 
 ### Changed
 
-- Deepened Verus SMT proofs in `tiacore-core` from 154 to 181 verified items
-  with zero `external_body`, `admit()`, or `assume()`.
-- Parallelized direct typed segment I/O in `tiacore-store` and made
-  `RunPlan.graph` lazy across N-API, cutting large-graph `store.read` and
-  `restore.prepare` times.
+- Verus proved 181 verification conditions in `tiacore-core`, up from 154. It
+  reported 0 errors. The source contains no `external_body`, `admit()`, or
+  `assume()`.
+- `tiacore-store` reads and writes segments in parallel using typed records. The
+  Node.js binding loads `plan.graph` on demand.
 
 ### Fixed
 
-- Use function `exclude` predicates with `fs.globSync` for Node.js 22.12
-  compatibility.
+- `fs.globSync` now receives an `exclude` predicate that works on Node.js 22.12.
+- On Windows, Git baselines and native adapters strip the verbatim path prefix
+  `\\?\`. Git baseline discovery also handles CRLF line endings.
 
 ## 3.0.0-rc.1 - 2026-12-11
 
