@@ -56,7 +56,7 @@ fn full_execution_and_missing_files_remove_old_records_and_unused_maps() {
     let root = tempdir().unwrap();
     fs::write(root.path().join("full.ts"), "").unwrap();
     let mut previous = empty_graph();
-    previous.schema = 6;
+    previous.schema = 5;
     previous.partition = Some(RuntimePartition {
         index: 1,
         total: 2,

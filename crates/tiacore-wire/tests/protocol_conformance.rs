@@ -287,7 +287,7 @@ fn verification_snapshots_round_trip_the_two_plan_shapes() {
             "edges": {},
             "fingerprint": "fp",
             "results": {},
-            "schema": 1,
+            "schema": 6,
             "testCoverage": {},
             "testEdges": {},
             "updatedAt": "2026-11-01T00:00:00.000Z"

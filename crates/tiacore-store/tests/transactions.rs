@@ -219,7 +219,7 @@ fn both_stores_treat_stale_schemas_as_misses() {
         (&MemoryGraphStore::new() as &dyn GraphStore, "stale"),
     ] {
         let graph = TiaRuntimeGraph {
-            schema: 6,
+            schema: 5,
             ..base()
         };
         store.commit(cache, offer(&NO_GRAPH, graph)).unwrap();

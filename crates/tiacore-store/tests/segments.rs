@@ -216,12 +216,12 @@ fn reads_corrupt_missing_and_oversized_files_as_misses() {
     }
     fs::write(&object, body).unwrap();
     let mut edited: Value = serde_json::from_slice(&manifest_body(&manifest).unwrap()).unwrap();
-    edited["metadata"]["schema"] = json!(6);
+    edited["metadata"]["schema"] = json!(5);
     rehash_manifest(&mut edited);
     fs::write(state_path(cache), edited.to_string()).unwrap();
     assert_eq!(state_files::read(cache), NO_GRAPH);
 
-    edited["metadata"]["schema"] = json!(1);
+    edited["metadata"]["schema"] = json!(6);
     fs::write(state_path(cache), edited.to_string()).unwrap();
     assert_eq!(state_files::read_generation(cache), None);
 }

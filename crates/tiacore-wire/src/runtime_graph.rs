@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 
 use crate::decode::{self, Object, SafeInteger};
 
-pub const GRAPH_SCHEMA_VERSION: u8 = 1;
+pub const GRAPH_SCHEMA_VERSION: u8 = 6;
 
 pub const RECORD_FAMILIES: [&str; 7] = [
     "collectionCoverage",
@@ -275,8 +275,8 @@ mod tests {
         for (pointer, replacement) in [
             ("", Value::Null),
             ("", json!([])),
-            ("/schema", json!(6)),
-            ("/schema", json!("1")),
+            ("/schema", json!(5)),
+            ("/schema", json!("6")),
             ("/baseline", json!(["abc", "git", {}])),
             ("/baseline/source", Value::Null),
             ("/baseline/source", json!("svn")),
@@ -309,7 +309,7 @@ mod tests {
             value.as_object_mut().unwrap().shift_remove(field);
             assert!(parse_runtime_graph(&value).is_none(), "{field}");
         }
-        value["schema"] = json!(1.0);
+        value["schema"] = json!(6.0);
         assert!(parse_runtime_graph(&value).is_some());
     }
 
