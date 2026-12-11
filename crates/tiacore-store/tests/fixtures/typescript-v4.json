@@ -1,0 +1,226 @@
+{
+  "graph": {
+    "baseline": {
+      "sha": "abc",
+      "source": "git",
+      "workingTree": {
+        "src/é.ts": "h"
+      }
+    },
+    "collectionCoverage": {
+      "test/a.ts": {
+        "a.ts": {
+          "b": {
+            "2": [
+              0,
+              3
+            ],
+            "10": [
+              1,
+              0
+            ]
+          },
+          "f": {
+            "0": 1
+          },
+          "map": "m",
+          "s": {
+            "0": 2
+          }
+        }
+      }
+    },
+    "collectionFiles": {
+      "test/a.ts": [
+        "a.ts"
+      ]
+    },
+    "complete": false,
+    "coverageComplete": true,
+    "coverageMaps": {
+      "m": {
+        "b": {},
+        "branchMap": {},
+        "f": {},
+        "fnMap": {},
+        "s": {},
+        "statementMap": {
+          "0": {
+            "z": 7,
+            "a": 9
+          }
+        }
+      },
+      "unused": {
+        "b": {},
+        "branchMap": {},
+        "f": {},
+        "fnMap": {},
+        "s": {},
+        "statementMap": {
+          "0": {
+            "z": 7,
+            "a": 9
+          }
+        }
+      }
+    },
+    "edges": {
+      "2": [
+        "n"
+      ],
+      "19": [
+        "n"
+      ],
+      "aaaaaaaaaaaaaaa": [
+        "z"
+      ],
+      "😀": [
+        "x"
+      ]
+    },
+    "fingerprint": "a \n",
+    "partition": {
+      "group": "g",
+      "index": 1,
+      "total": 2
+    },
+    "results": {
+      "a": {
+        "duration": 1e-7,
+        "file": "test/a.ts",
+        "fullName": "name\u0000😀",
+        "id": "a",
+        "state": "passed"
+      }
+    },
+    "schema": 1,
+    "testCoverage": {
+      "a": {
+        "a.ts": {
+          "b": {
+            "2": [
+              0,
+              3
+            ],
+            "10": [
+              1,
+              0
+            ]
+          },
+          "f": {
+            "0": 1
+          },
+          "map": "m",
+          "s": {
+            "0": 2
+          }
+        }
+      }
+    },
+    "testEdges": {
+      "a": {
+        "file": "test/a.ts",
+        "files": [
+          "a.ts"
+        ]
+      }
+    },
+    "updatedAt": "2026-02-02T12:00:00.000Z"
+  },
+  "manifest": "{\n  \"format\": \"tiacore-runtime-state\",\n  \"generation\": \"2b879254d532b150f0a013e26365500acfc899dfc1f97961a49bbfbcee2fb010\",\n  \"metadata\": {\n    \"baseline\": {\n      \"sha\": \"abc\",\n      \"source\": \"git\"\n    },\n    \"complete\": false,\n    \"coverageComplete\": true,\n    \"fingerprint\": \"a \\n\",\n    \"partition\": {\n      \"group\": \"g\",\n      \"index\": 1,\n      \"total\": 2\n    },\n    \"schema\": 1,\n    \"updatedAt\": \"2026-02-02T12:00:00.000Z\"\n  },\n  \"segments\": {\n    \"collectionCoverage\": [\n      {\n        \"bucket\": 1,\n        \"bytes\": 151,\n        \"entries\": 1,\n        \"sha256\": \"33e100055569315d80a39f89302fa1c8dfc233df25bf1d3169b05f73d807a084\"\n      }\n    ],\n    \"collectionFiles\": [\n      {\n        \"bucket\": 1,\n        \"bytes\": 85,\n        \"entries\": 1,\n        \"sha256\": \"54dc2213e394eb20aa5853c00820368d3aa2ad56b876fba4ce2502c96d06add1\"\n      }\n    ],\n    \"coverageMaps\": [\n      {\n        \"bucket\": 34,\n        \"bytes\": 150,\n        \"entries\": 1,\n        \"sha256\": \"1f05227f15db90510bd24beae9a29c589509b4270fa1ee1c7e2b1a81d12c15b6\"\n      }\n    ],\n    \"edges\": [\n      {\n        \"bucket\": 20,\n        \"bytes\": 76,\n        \"entries\": 2,\n        \"sha256\": \"b09b6afdb9f58dae91796d5917daf4b88b7c4011762c397775ac30eea182a639\"\n      },\n      {\n        \"bucket\": 48,\n        \"bytes\": 95,\n        \"entries\": 2,\n        \"sha256\": \"bed76b8c889db017964e5b9c5dc6902e7a9e811c932d941620f1b033c6a7e54b\"\n      }\n    ],\n    \"results\": [\n      {\n        \"bucket\": 10,\n        \"bytes\": 152,\n        \"entries\": 1,\n        \"sha256\": \"3eef464512cfa4c47b242447334d71aca81daf59578e10c2b6c157b9692ed516\"\n      }\n    ],\n    \"testCoverage\": [\n      {\n        \"bucket\": 10,\n        \"bytes\": 138,\n        \"entries\": 1,\n        \"sha256\": \"a4e28a8181832c26294e1f8cf2fefe9f7beb96a5da76d21bee14ce6017adecb4\"\n      }\n    ],\n    \"testEdges\": [\n      {\n        \"bucket\": 10,\n        \"bytes\": 101,\n        \"entries\": 1,\n        \"sha256\": \"932004722db00712364450bf447b09e47967086f2a44b6980f48235fe1c573d9\"\n      }\n    ],\n    \"workingTree\": [\n      {\n        \"bucket\": 55,\n        \"bytes\": 77,\n        \"entries\": 1,\n        \"sha256\": \"45cd96906e8275952d70f5230b24eab427c00c88a3b2f23a8ba61ea7687e8b43\"\n      }\n    ]\n  },\n  \"version\": 4\n}\n",
+  "segments": [
+    {
+      "body": "{\"bucket\":1,\"domain\":\"collectionCoverage\",\"records\":{\"test/a.ts\":{\"a.ts\":{\"b\":{\"2\":[0,3],\"10\":[1,0]},\"f\":{\"0\":1},\"map\":\"m\",\"s\":{\"0\":2}}}},\"version\":4}\n",
+      "domain": "collectionCoverage",
+      "reference": {
+        "bucket": 1,
+        "bytes": 151,
+        "entries": 1,
+        "sha256": "33e100055569315d80a39f89302fa1c8dfc233df25bf1d3169b05f73d807a084"
+      }
+    },
+    {
+      "body": "{\"bucket\":1,\"domain\":\"collectionFiles\",\"records\":{\"test/a.ts\":[\"a.ts\"]},\"version\":4}\n",
+      "domain": "collectionFiles",
+      "reference": {
+        "bucket": 1,
+        "bytes": 85,
+        "entries": 1,
+        "sha256": "54dc2213e394eb20aa5853c00820368d3aa2ad56b876fba4ce2502c96d06add1"
+      }
+    },
+    {
+      "body": "{\"bucket\":34,\"domain\":\"coverageMaps\",\"records\":{\"m\":{\"b\":{},\"branchMap\":{},\"f\":{},\"fnMap\":{},\"s\":{},\"statementMap\":{\"0\":{\"z\":7,\"a\":9}}}},\"version\":4}\n",
+      "domain": "coverageMaps",
+      "reference": {
+        "bucket": 34,
+        "bytes": 150,
+        "entries": 1,
+        "sha256": "1f05227f15db90510bd24beae9a29c589509b4270fa1ee1c7e2b1a81d12c15b6"
+      }
+    },
+    {
+      "body": "{\"bucket\":20,\"domain\":\"edges\",\"records\":{\"2\":[\"n\"],\"19\":[\"n\"]},\"version\":4}\n",
+      "domain": "edges",
+      "reference": {
+        "bucket": 20,
+        "bytes": 76,
+        "entries": 2,
+        "sha256": "b09b6afdb9f58dae91796d5917daf4b88b7c4011762c397775ac30eea182a639"
+      }
+    },
+    {
+      "body": "{\"bucket\":48,\"domain\":\"edges\",\"records\":{\"😀\":[\"x\"],\"aaaaaaaaaaaaaaa\":[\"z\"]},\"version\":4}\n",
+      "domain": "edges",
+      "reference": {
+        "bucket": 48,
+        "bytes": 95,
+        "entries": 2,
+        "sha256": "bed76b8c889db017964e5b9c5dc6902e7a9e811c932d941620f1b033c6a7e54b"
+      }
+    },
+    {
+      "body": "{\"bucket\":10,\"domain\":\"results\",\"records\":{\"a\":{\"duration\":1e-7,\"file\":\"test/a.ts\",\"fullName\":\"name\\u0000😀\",\"id\":\"a\",\"state\":\"passed\"}},\"version\":4}\n",
+      "domain": "results",
+      "reference": {
+        "bucket": 10,
+        "bytes": 152,
+        "entries": 1,
+        "sha256": "3eef464512cfa4c47b242447334d71aca81daf59578e10c2b6c157b9692ed516"
+      }
+    },
+    {
+      "body": "{\"bucket\":10,\"domain\":\"testCoverage\",\"records\":{\"a\":{\"a.ts\":{\"b\":{\"2\":[0,3],\"10\":[1,0]},\"f\":{\"0\":1},\"map\":\"m\",\"s\":{\"0\":2}}}},\"version\":4}\n",
+      "domain": "testCoverage",
+      "reference": {
+        "bucket": 10,
+        "bytes": 138,
+        "entries": 1,
+        "sha256": "a4e28a8181832c26294e1f8cf2fefe9f7beb96a5da76d21bee14ce6017adecb4"
+      }
+    },
+    {
+      "body": "{\"bucket\":10,\"domain\":\"testEdges\",\"records\":{\"a\":{\"file\":\"test/a.ts\",\"files\":[\"a.ts\"]}},\"version\":4}\n",
+      "domain": "testEdges",
+      "reference": {
+        "bucket": 10,
+        "bytes": 101,
+        "entries": 1,
+        "sha256": "932004722db00712364450bf447b09e47967086f2a44b6980f48235fe1c573d9"
+      }
+    },
+    {
+      "body": "{\"bucket\":55,\"domain\":\"workingTree\",\"records\":{\"src/é.ts\":\"h\"},\"version\":4}\n",
+      "domain": "workingTree",
+      "reference": {
+        "bucket": 55,
+        "bytes": 77,
+        "entries": 1,
+        "sha256": "45cd96906e8275952d70f5230b24eab427c00c88a3b2f23a8ba61ea7687e8b43"
+      }
+    }
+  ],
+  "group": "local-8cd66f0ced941a2a45fc",
+  "directory": "/cache/fragments/cd0aa9856147b6c5b4ff2b7d/1-of-2"
+}
