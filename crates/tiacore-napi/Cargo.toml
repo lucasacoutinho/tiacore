@@ -1,0 +1,38 @@
+[package]
+name = "tiacore-napi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Native Node.js bindings for tiacore"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+napi = { version = "3", default-features = false, features = ["napi9", "serde-json", "async"] }
+napi-derive = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tiacore-artifacts = { path = "../tiacore-artifacts" }
+tiacore-core = { path = "../tiacore-core" }
+tiacore-engine = { path = "../tiacore-engine" }
+tiacore-observe = { path = "../tiacore-observe" }
+tiacore-scalar = { path = "../tiacore-scalar" }
+tiacore-store = { path = "../tiacore-store" }
+tiacore-wire = { path = "../tiacore-wire" }
+url = "2"
+
+[build-dependencies]
+napi-build = "2"
+
+[dev-dependencies]
+napi = { version = "3", default-features = false, features = ["dyn-symbols"] }
+
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
