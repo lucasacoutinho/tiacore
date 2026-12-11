@@ -5,6 +5,33 @@ follow Semantic Versioning.
 
 ## Unreleased
 
+## 3.0.0 - 2026-12-11
+
+### Changed
+
+- Move planning, graph storage, artifacts, assurance, and CLI execution to Rust.
+  The ESM entry points load a napi-rs v3 addon with binaries for five platform
+  targets. The native store reads compatible runtime graphs with schema 6.
+- Add Anneal MIR verification for `tiacore-scalar` and Verus SMT verification
+  for `tiacore-core`. Check the Rust selection kernel against the Lean 4 model
+  with committed vectors and differential fuzzing. Exercise Rust APIs with
+  Ephyra and runner and storage lifecycles with Tear.
+
+### Removed
+
+- Remove the Python and Go SDKs and the Gradle, k6, and Maestro adapters,
+  subpaths, and CLI commands.
+- Remove the Effect runtime and `@effect/vitest` fiber tracking. Vitest
+  continues to support plain JavaScript async tests.
+
+### Fixed
+
+- Keep prior dependency edges and cached failures in an optional runtime
+  verification snapshot `baseline`. The selection audit can still account for a
+  changed file after the run removes its last recorded dependency.
+
+See [Migrate from 2.x to 3.0](docs/migration/2.x-to-3.0.md).
+
 ## 2.3.0 - 2026-11-27
 
 ### Added

@@ -16,7 +16,7 @@
       "boundaries": [
         "watch mode and explicit Vitest selection remain Vitest-owned",
         "separate subprocesses require an explicit subprocess ownership mapping",
-        "Vitest under Bun (bunx --bun vitest run) is best-effort: it records and replays, and @effect/vitest fiber attribution needs Node.js"
+        "Vitest under Bun (bunx --bun vitest run) is best-effort"
       ]
     },
     {
@@ -47,7 +47,7 @@
       "nativeParallelism": true,
       "baselines": ["filesystem", "git"],
       "boundaries": [
-        "Node 22.10 through 22.14 records one aggregate dependency set for the file",
+        "Node 22.12 through 22.14 records one aggregate dependency set for the file",
         "dynamic subtests are attributed to their parent execution"
       ]
     },

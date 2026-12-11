@@ -1,80 +1,75 @@
 # Release process
 
-This document prepares a release; it does not authorize one. Publishing,
-creating or moving a tag, pushing a release commit, and dispatching a release
-workflow require explicit maintainer approval.
+Get maintainer approval before publishing, creating or moving a release tag,
+pushing a release commit, or dispatching the release workflow.
 
-## Repository and publication gates
+## Prepare the candidate
 
-Before publishing a release:
+1. Set the version in `Cargo.toml` under `[workspace.package]`. Refresh the
+   workspace crate versions in `Cargo.lock`.
+2. Set the same version in `package.json`, both version fields in
+   `package-lock.json`, and `src/core/version.ts`. Update the version
+   expectation in `test/package/stable-release.test.ts`.
+3. Set the release heading in `CHANGELOG.md` to the version and date.
+4. Check that the npm trusted publisher names `lucasacoutinho/tiacore` and
+   `publish.yml`. Check that the repository has an `npm` Actions environment and
+   that `package.json` names the same repository.
+5. Start from a clean checkout of the candidate commit.
 
-1. Confirm `repository`, `homepage`, and `bugs` in `package.json` point to
-   `https://github.com/lucasacoutinho/tiacore`. npm trusted publishing requires
-   `repository.url` to match the publishing repository exactly.
-2. Confirm private vulnerability reporting is enabled for the repository, as
-   `SECURITY.md` describes.
-3. Confirm the `npm` GitHub Actions environment exists and the package's trusted
-   publisher on npmjs.com names this repository and `publish.yml`.
+## Verify the candidate
 
-## Candidate checklist
-
-1. Choose the version and set it in `package.json`, `package-lock.json` (two
-   places), `src/core/version.ts` and `sdks/python/pyproject.toml`. The Python
-   file uses the PEP 440 spelling, such as `2.0.0` or `2.0.0.dev0`. Update the
-   two version literals in `test/package/stable-release.test.ts`. The Go SDK has
-   no version of its own. Then replace `Unreleased` in the changelog heading
-   with the release date.
-2. Start from a clean checkout of the exact candidate commit.
-3. Run:
-
-   ```sh
-   npm ci
-   npm run release:check
-   ```
-
-   The gate needs Go, Python 3, Bun, a Lean toolchain (elan) for `check:proofs`,
-   and Chromium (`npx playwright install chromium`). Without Bun or Chromium
-   their suites skip, so a release gate must have both.
-
-4. Require the CI workflow at that exact commit: the Node 22.12, 24, and 26
-   checks, the Lean proofs and the SDKs.
-5. Inspect `npm pack --dry-run`, then install the tarball in a scratch project
-   and run a Vitest record and replay, `tiacore --version` and `tiacore verify`.
-6. Review `npm audit --omit=dev`, Publint, and Are The Types Wrong output.
-7. Run `npx tiacore doctor --perf` and compare the phase times with the last
-   release; a regression needs investigation, but timing noise alone does not
-   override correctness.
-8. Verify the candidate has no `.tia`, coverage, execution logs, credentials,
-   test fixtures, or development-only files in its tarball.
-
-## Publication
-
-tiacore publishes to the public npm registry as `@lucasacoutinho/tiacore`.
-`publishConfig.access` is `public`.
-
-Releases publish from the `Publish package` workflow
-(`.github/workflows/publish.yml`). It runs `npm run release:check` and then
-`npm publish` with npm trusted publishing: the workflow exchanges a GitHub
-Actions OIDC token for a short-lived publish credential, so no npm token is
-stored in the repository, and npm attaches provenance automatically. Trusted
-publishing requires npm 11.5.1 or newer; the workflow installs a current npm 11.
-
-npm can only attach a trusted publisher to a package that already exists. The
-first version is therefore published manually by a maintainer with two-factor
-authentication, from a clean checkout of the candidate commit:
+Use Node.js 26, a stable Rust toolchain with Clippy and rustfmt, Bun 1.4.4, and
+the Lean toolchain in `proofs/lean-toolchain`. Install Chromium so the browser
+suites run.
 
 ```sh
 npm ci
+npx playwright install chromium
 npm run release:check
-npm publish
 ```
 
-Then link the workflow once with npm 11.15 or newer:
+`release:check` runs the npm checks, including `check:proofs` and
+`check:vectors`, then runs `npm audit --omit=dev` and `npm pack --dry-run`.
+Require these jobs on the same candidate revision. The
+[CI workflow](../.github/workflows/ci.yml) pins the verifier tools and shows the
+Linux setup.
 
-```sh
-npm trust github @lucasacoutinho/tiacore --file publish.yml \
-  --repo lucasacoutinho/tiacore --allow-publish
-```
+| Gate                   | Requirement                                                                                                                              |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run check:rust`   | Rust formatting, Clippy, and workspace tests excluding `tiacore-ephyra`.                                                                 |
+| `npm run check:anneal` | Anneal verification of `tiacore-scalar`. CI checks that Receipt v3 reports `crate_verified` with no taint and `linux_bwrap` elaboration. |
+| `npm run check:verus`  | Verus verification of `tiacore-core`. CI rejects `external_body`, `admit()`, and `assume()`.                                             |
+| `npm run check:proofs` | Lean build and axiom audit, selection vectors, and Rust differential fuzzing against Lean.                                               |
+| `npm run test:ephyra`  | Ephyra generator checks and coverage-guided properties.                                                                                  |
+| `npm run test:tear`    | Tear runs the Rust and TypeScript suites.                                                                                                |
 
-Later releases dispatch the workflow. Renaming `publish.yml` requires updating
-the trusted publisher.
+Require the Node.js 22.12, 24, and 26 CI checks and all five native builds.
+Inspect the tarball for the addon files. Check that it excludes `.tia/`,
+coverage, test fixtures, and execution logs. Install the tarball in a scratch
+project and run `tiacore --version`, a Vitest record and replay cycle, and
+`tiacore verify`.
+
+## Publish the checked revision
+
+The [Publish package workflow](../.github/workflows/publish.yml) builds these
+napi-rs targets separately.
+
+| Rust target                 | Binary suffix     |
+| --------------------------- | ----------------- |
+| `x86_64-unknown-linux-gnu`  | `linux-x64-gnu`   |
+| `aarch64-unknown-linux-gnu` | `linux-arm64-gnu` |
+| `aarch64-apple-darwin`      | `darwin-arm64`    |
+| `x86_64-apple-darwin`       | `darwin-x64`      |
+| `x86_64-pc-windows-msvc`    | `win32-x64-msvc`  |
+
+The publish job downloads all five binaries into `dist/native/` and sets
+`TIACORE_SKIP_NATIVE_BUILD=1`. It runs the Rust checks and `release:check`, then
+verifies that each expected binary exists and is nonempty.
+
+For a tagged release, match `v<version>` to the `package.json` version. The
+workflow also accepts a published GitHub release or a manual dispatch. It
+publishes to npm through GitHub Actions OIDC and uses the `next` dist-tag for
+prereleases. After publication, it syncs the matching GitHub Release. For a
+release that already exists on npm, use the
+[Sync GitHub release workflow](../.github/workflows/github-release.yml) with the
+published tag or commit as `revision`.
