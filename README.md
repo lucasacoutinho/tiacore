@@ -52,18 +52,21 @@ dependencies, or complete coverage differ. See the
 
 ## Supported runners
 
-| Runner                                 | Package subpath | Selection                                                     |
-| -------------------------------------- | --------------- | ------------------------------------------------------------- |
-| Vitest                                 | `/vitest`       | Test cases, with whole-file fallback for concurrent cases     |
-| Playwright                             | `/playwright`   | Spec files from browser and fixture evidence                  |
-| `node:test`                            | `/node`         | Test cases, with precise discovery on Node.js 22.15 and newer |
-| `bun:test`                             | `/bun`          | Test cases from isolated LCOV observations                    |
-| Custom JavaScript or TypeScript runner | `/adapter`      | Test cases from the adapter's runtime observations            |
+| Runner                                 | Entry point                          | Selection                                                                      |
+| -------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------ |
+| Vitest                                 | `@lucasacoutinho/tiacore/vitest`     | Test cases, with whole-file fallback for concurrent cases                      |
+| Playwright                             | `@lucasacoutinho/tiacore/playwright` | Spec files from browser and fixture evidence                                   |
+| `node:test`                            | `@lucasacoutinho/tiacore/node`       | Test cases, with precise discovery on Node.js 22.15 and newer                  |
+| `bun:test`                             | `@lucasacoutinho/tiacore/bun`        | Test cases from isolated LCOV observations                                     |
+| Go (`go test`)                         | `tiacore go`, `sdks/go`              | Test and compile-only Go packages via `go list` and the Rust engine            |
+| Python (`pytest`)                      | `tiacore-pytest`, `pytest --tia`     | Test files via PEP 669 `sys.monitoring` tracing (`settrace` fallback) and Rust |
+| Custom JavaScript or TypeScript runner | `@lucasacoutinho/tiacore/adapter`    | Test cases from the adapter's runtime observations                             |
 
-The subpaths follow `@lucasacoutinho/tiacore`. For a custom suite-level adapter,
-use the [runner-neutral protocol](docs/protocol/protocol-v1.md). Use
-`/workspace` to schedule multiple commands or adapters. Workspace lanes keep
-their own selection and can declare dependencies and resource locks.
+For a custom suite-level adapter, use the
+[runner-neutral protocol](docs/protocol/protocol-v1.md). Use
+`@lucasacoutinho/tiacore/workspace` to schedule multiple commands or adapters.
+Workspace lanes keep their own selection and can declare dependencies and
+resource locks.
 
 The optional peers are Vitest `>=4.1.0 <6.0.0`, Vite `>=6.0.0 <9.0.0`, and
 Playwright `>=1.46.0 <2.0.0`. The Vitest plugin under Bun is best-effort.
@@ -109,11 +112,13 @@ describes what each verification command covers.
 | Command                | Checks                                                                                                                                                             |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `npm run check:rust`   | Rust formatting, workspace Clippy, and workspace tests excluding `tiacore-ephyra`                                                                                  |
+| `npm run check:go`     | Builds the native `tiacore` CLI and runs the `sdks/go` test suite under `-race` and `go vet`                                                                       |
+| `npm run check:python` | Builds the native `tiacore` CLI and runs the `sdks/python` unit, tracer, plugin, and verification test suite                                                       |
 | `npm run check:anneal` | Anneal checks the Rust MIR of the `#![no_std]` `tiacore-scalar` crate against Lean 4 specs. CI requires an untainted Receipt v3 from `linux_bwrap`.                |
-| `npm run check:verus`  | Verus checks `tiacore-core` with SMT. The gate reports 154 verified and 0 errors. CI rejects `external_body`, `admit()`, and `assume()` in the crate source.       |
+| `npm run check:verus`  | Verus checks `tiacore-core` with SMT. The gate reports 181 verified and 0 errors. CI rejects `external_body`, `admit()`, and `assume()` in the crate source.       |
 | `npm run check:proofs` | Builds and audits the Lean 4 proofs in `proofs/Tia/`, checks 500 selection vectors, and compares Rust with Lean on 20,000 generated cases.                         |
 | `npm run test:ephyra`  | Checks 20 generators and runs 56 coverage-guided properties in `tiacore-ephyra`.                                                                                   |
-| `npm run test:tear`    | Runs seven Rust suites and two TypeScript suites under deterministic simulation. `tear.pins.json` records a replay token for the dropped-baseline-edge regression. |
+| `npm run test:tear`    | Replays pinned tokens in `tear.pins.json` (`--twice`), then runs seven Rust suites and three TypeScript suites (including multi-process concurrent store commits). |
 
 ## Documentation
 

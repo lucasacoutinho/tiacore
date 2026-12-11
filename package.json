@@ -122,6 +122,8 @@
     "check:perf": "npm run build && vitest run --config vitest.perf.config.ts",
     "bench": "npm run build && node --expose-gc test/perf/bench.ts",
     "check:rust": "cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --exclude tiacore-ephyra",
+    "check:go": "cargo build --release -p tiacore-cli && cd sdks/go && TIACORE_BIN=\"$PWD/../../target/release/tiacore\" go test -race -count=1 ./... && go vet ./...",
+    "check:python": "cargo build --release -p tiacore-cli && TIACORE_BIN=\"$PWD/target/release/tiacore\" python3 -B -m unittest discover -s sdks/python/tests -v",
     "check:anneal": "cargo anneal verify --manifest-path crates/tiacore-scalar/Cargo.toml --proof-dir proofs/anneal --receipt-out proofs/anneal/receipt.json",
     "check:verus": "cargo verus verify -p tiacore-core",
     "test:ephyra": "ephyra check -- -p tiacore-ephyra --features coverage && ephyra test -p tiacore-ephyra --features coverage",

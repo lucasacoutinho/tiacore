@@ -81,11 +81,19 @@ function trackedManifests(): string[] {
     .filter(
       (path) =>
         !path.startsWith('test/fixtures/') &&
+        !path.includes('/tests/fixtures/') &&
         !path.includes('/testdata/') &&
         (versionManifestNames.has(path.split('/').at(-1) ?? '') ||
           path.endsWith('.gemspec')),
     )
     .toSorted()
+}
+
+function pep440Version(version: string): string {
+  return version
+    .replace(/-alpha\.(\d+)$/u, 'a$1')
+    .replace(/-beta\.(\d+)$/u, 'b$1')
+    .replace(/-rc\.(\d+)$/u, 'rc$1')
 }
 
 const specifierPattern = /(?:from\s+|import\()\s*['"]([^'"]+)['"]/gu
@@ -162,17 +170,32 @@ describe('stable release contract', () => {
     const manifests = trackedManifests()
     const expected = manifests.filter(
       (path) =>
-        path === 'Cargo.toml' || /^crates\/[^/]+\/Cargo\.toml$/u.test(path),
+        path === 'Cargo.toml' ||
+        /^crates\/[^/]+\/Cargo\.toml$/u.test(path) ||
+        path === 'sdks/go/go.mod' ||
+        path === 'sdks/python/pyproject.toml',
     )
     expect(manifests).toEqual(expected)
     expect(manifests).toContain('Cargo.toml')
+    expect(manifests).toContain('sdks/go/go.mod')
+    expect(manifests).toContain('sdks/python/pyproject.toml')
 
     const workspaceToml = readFileSync(join(root, 'Cargo.toml'), 'utf8')
     expect(workspaceToml).toMatch(
       new RegExp(`version\\s*=\\s*"${VERSION.replaceAll('.', '\\.')}"`, 'u'),
     )
+    const pyproject = readFileSync(
+      join(root, 'sdks/python/pyproject.toml'),
+      'utf8',
+    )
+    expect(pyproject).toMatch(
+      new RegExp(
+        `version\\s*=\\s*"${pep440Version(VERSION).replaceAll('.', '\\.')}"`,
+        'u',
+      ),
+    )
     for (const path of manifests) {
-      if (path === 'Cargo.toml') continue
+      if (!path.startsWith('crates/')) continue
       const crateToml = readFileSync(join(root, path), 'utf8')
       expect(crateToml, path).toMatch(/version\.workspace\s*=\s*true/u)
     }

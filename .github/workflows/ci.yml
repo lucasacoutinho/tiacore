@@ -19,6 +19,9 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --exclude tiacore-ephyra
@@ -284,3 +287,52 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm ci
       - run: npm run check:perf
+
+  sdks:
+    name: Python and Go SDKs / Python ${{ matrix.python }}, Go ${{ matrix.go }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: '3.10'
+            go: '1.23.x'
+            with_pytest: 'false'
+          - python: '3.12'
+            go: '1.26.x'
+            with_pytest: 'true'
+          - python: '3.14'
+            go: '1.26.x'
+            with_pytest: 'false'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go }}
+      - run: cargo build --release -p tiacore-cli
+      - name: Install optional pytest for dynamic tracing integration
+        if: matrix.with_pytest == 'true'
+        run: python -m pip install pytest
+      - name: Run Python SDK tests
+        env:
+          TIACORE_BIN: ${{ github.workspace }}/target/release/tiacore
+        run: python -B -m unittest discover -s sdks/python/tests -v
+      - name: Build the Python package and run the installed wheel
+        env:
+          TIACORE_BIN: ${{ github.workspace }}/target/release/tiacore
+        run: |
+          python -m pip install build
+          python -m build --outdir "$RUNNER_TEMP/python-dist" sdks/python
+          python -m venv "$RUNNER_TEMP/wheel-env"
+          "$RUNNER_TEMP/wheel-env/bin/python" -m pip install "$RUNNER_TEMP"/python-dist/*.whl
+          "$RUNNER_TEMP/wheel-env/bin/tiacore-pytest" --help
+      - name: Run Go SDK tests
+        working-directory: sdks/go
+        env:
+          TIACORE_BIN: ${{ github.workspace }}/target/release/tiacore
+        run: go test -race -count=1 ./... && go vet ./...

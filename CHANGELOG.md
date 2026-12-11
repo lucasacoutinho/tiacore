@@ -5,6 +5,36 @@ follow Semantic Versioning.
 
 ## Unreleased
 
+### Added
+
+- Native Rust Go adapter (`crates/tiacore-adapters` and `tiacore go`) plus a
+  thin `sdks/go` (`github.com/lucasacoutinho/tiacore/v3/sdks/go`) wrapper that
+  delegates package discovery, planning, baseline state, streaming result
+  parsing, and verification snapshots to the Rust engine.
+- Rust-backed `tiacore-pytest` (`sdks/python`) with PEP 669 `sys.monitoring`
+  dynamic tracing on Python 3.12+ (`sys.settrace` fallback on 3.10 and 3.11),
+  static AST import merging, automatic Git and filesystem change detection, and
+  a `pytest11` plugin (`pytest --tia`).
+- Five optional platform npm packages (`@lucasacoutinho/tiacore-<triple>`)
+  shipping both the `napi-rs` addon and the standalone Rust `tiacore` CLI
+  binary, plus `resolveNativeCliPath()` and cross-platform CI smoke legs.
+- Multi-process concurrent store and lock-reclaim Tear suite
+  (`test/tear/concurrent-store.tear.ts`) and pinned regression replay script
+  (`scripts/check-tear-pins.ts`).
+
+### Changed
+
+- Deepened Verus SMT proofs in `tiacore-core` from 154 to 181 verified items
+  with zero `external_body`, `admit()`, or `assume()`.
+- Parallelized direct typed segment I/O in `tiacore-store` and made
+  `RunPlan.graph` lazy across N-API, cutting large-graph `store.read` and
+  `restore.prepare` times.
+
+### Fixed
+
+- Use function `exclude` predicates with `fs.globSync` for Node.js 22.12
+  compatibility.
+
 ## 3.0.0-rc.1 - 2026-12-11
 
 ### Changed
