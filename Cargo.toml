@@ -4,6 +4,7 @@ members = [
   "crates/tiacore-scalar",
   "crates/tiacore-core",
   "crates/tiacore-wire",
+  "crates/tiacore-ephyra",
   "crates/tiacore-tear-host",
 ]
 

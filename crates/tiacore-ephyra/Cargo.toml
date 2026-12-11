@@ -1,0 +1,21 @@
+[package]
+name = "tiacore-ephyra"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Coverage-guided properties for tiacore scalar and core kernels"
+publish = false
+
+[dependencies]
+tiacore-scalar = { path = "../tiacore-scalar" }
+tiacore-core = { path = "../tiacore-core" }
+ephyra = "0.0.1"
+ephyra-macros = "0.0.1"
+
+[features]
+coverage = ["ephyra/coverage"]
+
+[lints]
+workspace = true
