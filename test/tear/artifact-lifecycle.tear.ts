@@ -84,7 +84,17 @@ interface Trial {
 function git(root: string, ...args: string[]): void {
   execFileSync(
     'git',
-    ['-c', 'commit.gpgSign=false', '-c', 'core.autocrlf=false', ...args],
+    [
+      '-c',
+      'commit.gpgSign=false',
+      '-c',
+      'core.autocrlf=false',
+      '-c',
+      'gc.auto=0',
+      '-c',
+      'maintenance.auto=false',
+      ...args,
+    ],
     {
       cwd: root,
       env: {
