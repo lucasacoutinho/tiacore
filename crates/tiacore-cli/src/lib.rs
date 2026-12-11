@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod artifacts;
+mod cargo;
 mod certify;
 mod devtools;
 mod dispatch;
@@ -10,11 +11,15 @@ mod doctor;
 mod doctor_checks;
 mod doctor_perf;
 mod go;
+mod gradle;
 mod io;
+mod k6;
+mod maestro;
 mod observe;
 mod process;
 mod protocol;
 mod run;
+mod runner;
 mod semver_range;
 mod verify;
 mod workspace_config;
@@ -82,7 +87,11 @@ fn execute(argv: &[String], args: &Invocation, io: &mut CliIo<'_>) -> std::io::R
             Action::Doctor => doctor::run(args, io, observe::config(io), &observer, span.context()),
             Action::Run => run::run(args, io),
             Action::Verify => verify::run(args, io),
+            Action::Cargo => return cargo::run(args, io),
             Action::Go => return go::run(args, io),
+            Action::Gradle => return gradle::run(args, io),
+            Action::K6 => return k6::run(args, io),
+            Action::Maestro => return maestro::run(args, io),
             Action::Group => unreachable!("parser handles command groups"),
         }
         .map(|()| 0)

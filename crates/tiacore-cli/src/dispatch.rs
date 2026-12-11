@@ -129,6 +129,38 @@ const ARTIFACT: &[Flag] = &[
 const GLOBAL_FLAGS: &str = "GLOBAL FLAGS\n  --help, -h                                                          Show help information\n  --version, -v                                                       Show version information\n  --wizard                                                            Start wizard mode for a command\n  --completions <bash|zsh|fish|powershell|sh|pwsh>                    Print shell completion script (choices: bash, zsh, fish, powershell, sh, pwsh)\n  --log-level <all|trace|debug|info|warn|warning|error|fatal|none>    Sets the minimum log level (choices: all, trace, debug, info, warn, warning, error, fatal, none)\n";
 const VERIFY_ARGUMENT: &str =
     "test command and its arguments; put it after `--` when it has options";
+const IGNORE_CHANGE: Flag = flag(
+    "ignore-change",
+    Text,
+    "ignore a changed-file glob (repeatable)",
+)
+.repeated();
+const ON_UNKNOWN_CHANGE: Flag = flag(
+    "on-unknown-change",
+    Text,
+    "action for unknown changes (full or ignore)",
+);
+const JSON_PLAN: Flag = flag(
+    "json",
+    Boolean,
+    "print the plan as a JSON line before test output",
+);
+const CARGO_FLAGS: &[Flag] = &[
+    flag("root", Text, "Cargo workspace root (default .)"),
+    flag(
+        "cache-dir",
+        Text,
+        "Cargo impact state directory (default .tia/cargo)",
+    ),
+    flag("cargo", Text, "Cargo executable (default cargo)"),
+    flag("project", Text, "override the workspace project name"),
+    flag(
+        "packages",
+        Text,
+        "workspace package name (repeatable, default all)",
+    )
+    .repeated(),
+];
 const GO_FLAGS: &[Flag] = &[
     flag("root", Text, "Go project root (default .)"),
     flag(
@@ -144,12 +176,9 @@ const GO_FLAGS: &[Flag] = &[
         "Go package pattern (repeatable, default ./...)",
     )
     .repeated(),
-    flag(
-        "ignore-change",
-        Text,
-        "ignore a changed-file glob (repeatable)",
-    )
-    .repeated(),
+];
+const PACKAGE_FLAGS: &[Flag] = &[
+    IGNORE_CHANGE,
     flag(
         "env-allow",
         Text,
@@ -161,17 +190,98 @@ const GO_FLAGS: &[Flag] = &[
         Text,
         "add a value to the environment fingerprint",
     ),
-    flag(
-        "on-unknown-change",
-        Text,
-        "action for unknown changes (full or ignore)",
-    ),
+    ON_UNKNOWN_CHANGE,
     flag("force", Boolean, "force a full package run"),
+    JSON_PLAN,
+];
+const RUNNER_FLAGS: &[Flag] = &[
+    flag("root", Text, "project root (default .)"),
+    flag("project", Text, "project name (defaults to \"default\")"),
     flag(
-        "json",
-        Boolean,
-        "print the plan as a JSON line before test output",
+        "cache-dir",
+        Text,
+        "directory for state.json or, with --change, graph.json",
     ),
+    flag(
+        "graph",
+        Text,
+        "state or graph file for a single root, mutually exclusive with --cache-dir",
+    ),
+    flag("command", Text, "runner executable"),
+    flag(
+        "command-arg",
+        Text,
+        "override the default command arguments (repeatable)",
+    )
+    .repeated(),
+    flag("fingerprint", Text, "override the project fingerprint"),
+    flag(
+        "environment-fingerprint",
+        Text,
+        "runner environment fingerprint",
+    ),
+    flag(
+        "change",
+        Text,
+        "supply changed paths instead of detecting changes (repeatable)",
+    )
+    .repeated(),
+    IGNORE_CHANGE,
+    ON_UNKNOWN_CHANGE,
+    flag("force", Boolean, "force a full run"),
+    JSON_PLAN,
+];
+const GRADLE_FLAGS: &[Flag] = &[
+    flag("task", Text, "Gradle task (default test)"),
+    flag("test-root", Text, "test directory or glob (repeatable)").repeated(),
+    flag("source-root", Text, "source directory or glob (repeatable)").repeated(),
+    flag(
+        "reports-dir",
+        Text,
+        "JUnit XML report directory (repeatable)",
+    )
+    .repeated(),
+    flag(
+        "require-reports",
+        Boolean,
+        "require reports for selected classes (default true, use --no-require-reports to disable)",
+    ),
+];
+const MAX_CONCURRENCY: Flag = flag(
+    "max-concurrency",
+    Integer,
+    "maximum concurrent suites (default 1)",
+);
+const K6_FLAGS: &[Flag] = &[
+    flag(
+        "profile-root",
+        Text,
+        "profile directory (repeatable, one plan per root, default k6/profiles)",
+    )
+    .repeated(),
+    flag("allowed-profile", Text, "allowed profile name (repeatable)").repeated(),
+    MAX_CONCURRENCY,
+];
+const MAESTRO_FLAGS: &[Flag] = &[
+    flag(
+        "flow-root",
+        Text,
+        "flow directory (repeatable, one plan per root, default e2e)",
+    )
+    .repeated(),
+    flag(
+        "include-tag",
+        Text,
+        "include flows matching any listed tag (repeatable)",
+    )
+    .repeated(),
+    flag(
+        "exclude-tag",
+        Text,
+        "exclude flows matching any listed tag (repeatable)",
+    )
+    .repeated(),
+    MAX_CONCURRENCY,
 ];
 const SHELLS: &[&str] = &["bash", "zsh", "fish", "powershell", "sh", "pwsh"];
 const LOG_LEVELS: &[&str] = &[
@@ -194,7 +304,11 @@ pub(crate) enum Action {
     Doctor,
     Run,
     Verify,
+    Cargo,
     Go,
+    Gradle,
+    K6,
+    Maestro,
 }
 
 pub(crate) struct Command {
@@ -203,6 +317,28 @@ pub(crate) struct Command {
     pub(crate) action: Action,
     flags: &'static [Flag],
     children: &'static [Self],
+}
+
+impl Command {
+    fn flags(&self) -> impl Iterator<Item = &'static Flag> + Clone {
+        let common = match self.action {
+            Cargo | Go => PACKAGE_FLAGS,
+            Gradle | K6 | Maestro => RUNNER_FLAGS,
+            _ => &[],
+        };
+        self.flags.iter().chain(common)
+    }
+
+    fn passthrough(&self) -> Option<&'static str> {
+        match self.action {
+            Cargo => Some(" [-- <cargo-test-args>...]"),
+            Go => Some(" [-- <go-test-args>...]"),
+            Gradle => Some(" [-- <gradle-args>...]"),
+            K6 => Some(" [-- <k6-args>...]"),
+            Maestro => Some(" [-- <maestro-args>...]"),
+            _ => None,
+        }
+    }
 }
 
 const fn leaf(
@@ -241,7 +377,7 @@ const MERGE_COMMAND: Command = leaf("merge", "Merge runner-neutral impact graphs
 
 const ROOT: Command = group(
     "tiacore",
-    "Test impact analysis for TypeScript, JavaScript, and Go test suites",
+    "Test impact analysis for TypeScript, JavaScript, Cargo, Go, Gradle, k6, and Maestro",
     &[
         PLAN_COMMAND,
         MERGE_COMMAND,
@@ -353,10 +489,34 @@ const ROOT: Command = group(
             ],
         ),
         leaf(
+            "cargo",
+            "Run Cargo tests selected by impact analysis",
+            Cargo,
+            CARGO_FLAGS,
+        ),
+        leaf(
             "go",
             "Run Go tests selected by impact analysis",
             Go,
             GO_FLAGS,
+        ),
+        leaf(
+            "gradle",
+            "Run Gradle tests selected by impact analysis",
+            Gradle,
+            GRADLE_FLAGS,
+        ),
+        leaf(
+            "k6",
+            "Run k6 profiles selected by impact analysis",
+            K6,
+            K6_FLAGS,
+        ),
+        leaf(
+            "maestro",
+            "Run Maestro flows selected by impact analysis",
+            Maestro,
+            MAESTRO_FLAGS,
         ),
     ],
 );
@@ -371,6 +531,10 @@ pub(crate) struct Invocation {
 impl Invocation {
     pub(crate) fn action(&self) -> Action {
         self.command.action
+    }
+
+    pub(crate) fn name(&self) -> &'static str {
+        self.command.name
     }
 
     pub(crate) fn span_name(&self) -> String {
@@ -405,8 +569,7 @@ impl Invocation {
         };
         let positional = match command.action {
             Verify => " <command...>",
-            Go => " [-- <go-test-args>...]",
-            _ => "",
+            _ => command.passthrough().unwrap_or_default(),
         };
         let mut text = format!(
             "DESCRIPTION\n  {}\n\nUSAGE\n  {}{subcommand} [flags]{positional}\n\n",
@@ -418,9 +581,9 @@ impl Invocation {
                 "ARGUMENTS\n  command... string    {VERIFY_ARGUMENT}\n\n"
             );
         }
-        if !command.flags.is_empty() {
+        if command.flags().next().is_some() {
             text.push_str("FLAGS\n");
-            let rows = command.flags.iter().map(|flag| {
+            let rows = command.flags().map(|flag| {
                 let value = if flag.kind == Boolean {
                     String::new()
                 } else {
@@ -523,7 +686,7 @@ fn flag_token(arg: &str) -> bool {
 fn expand_short_flags(args: &[&str]) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut positional = false;
-    let mut go = false;
+    let mut command = &ROOT;
     for arg in args {
         if !positional
             && flag_token(arg)
@@ -532,7 +695,7 @@ fn expand_short_flags(args: &[&str]) -> Vec<String> {
             let (names, value) = cluster
                 .split_once('=')
                 .map_or((cluster, None), |(names, value)| (names, Some(value)));
-            if go && GO_FLAGS.iter().any(|flag| flag.name == names) {
+            if command.passthrough().is_some() && command.flags().any(|flag| flag.name == names) {
                 tokens.push(format!("-{arg}"));
                 continue;
             }
@@ -545,7 +708,11 @@ fn expand_short_flags(args: &[&str]) -> Vec<String> {
                 }
             }
         } else {
-            go |= !positional && *arg == "go";
+            if !positional
+                && let Some(child) = command.children.iter().find(|child| child.name == *arg)
+            {
+                command = child;
+            }
             positional |= *arg == "--";
             tokens.push((*arg).into());
         }
@@ -636,15 +803,14 @@ pub(crate) fn parse(args: &[&str]) -> Parsed {
             };
             let flag = invocation
                 .command
-                .flags
-                .iter()
+                .flags()
                 .find(|flag| flag.name == key && (!negative || flag.kind == Boolean));
             let (key, kind) = if let Some((key, kind)) = global {
                 (key, kind)
             } else if let Some(flag) = flag {
                 (flag.name, flag.kind)
             } else {
-                let candidates = invocation.command.flags.iter().flat_map(|flag| {
+                let candidates = invocation.command.flags().flat_map(|flag| {
                     std::iter::once(format!("--{}", flag.name))
                         .chain((flag.kind == Boolean).then(|| format!("--no-{}", flag.name)))
                 });
@@ -784,8 +950,7 @@ pub(crate) fn parse(args: &[&str]) -> Parsed {
     }
     if let Some(flag) = invocation
         .command
-        .flags
-        .iter()
+        .flags()
         .find(|flag| flag.required && invocation.get(flag.name).is_none())
     {
         return usage(
@@ -793,7 +958,10 @@ pub(crate) fn parse(args: &[&str]) -> Parsed {
             &format!("Missing required flag: --{}", flag.name),
         );
     }
-    if !matches!(invocation.command.action, Verify | Go) && !invocation.arguments.is_empty() {
+    if invocation.command.action != Verify
+        && invocation.command.passthrough().is_none()
+        && !invocation.arguments.is_empty()
+    {
         let suffix = if invocation.arguments.len() == 1 {
             ""
         } else {
@@ -850,13 +1018,18 @@ pub(crate) fn wizard(
             argv.push(choice);
         }
     }
-    for flag in invocation.command.flags {
-        let value = match invocation.get(flag.name) {
-            Some(value) => value.into(),
-            None => prompt(io, &format!("--{} ({})", flag.name, flag.description))?,
-        };
-        if !value.is_empty() || flag.required {
-            argv.push(format!("--{}={value}", flag.name));
+    for flag in invocation.command.flags() {
+        let mut values = invocation.all(flag.name).to_vec();
+        if values.is_empty() {
+            values.push(prompt(
+                io,
+                &format!("--{} ({})", flag.name, flag.description),
+            )?);
+        }
+        for value in values {
+            if !value.is_empty() || flag.required {
+                argv.push(format!("--{}={value}", flag.name));
+            }
         }
     }
     if invocation.command.action == Verify {
@@ -870,7 +1043,7 @@ pub(crate) fn wizard(
         } else {
             argv.extend(invocation.arguments);
         }
-    } else if invocation.command.action == Go && !invocation.arguments.is_empty() {
+    } else if invocation.command.passthrough().is_some() && !invocation.arguments.is_empty() {
         argv.push("--".into());
         argv.extend(invocation.arguments);
     }
@@ -909,7 +1082,7 @@ fn completions(shell: &str) -> String {
             .children
             .iter()
             .map(|child| child.name.to_owned())
-            .chain(command.flags.iter().map(|flag| format!("--{}", flag.name)))
+            .chain(command.flags().map(|flag| format!("--{}", flag.name)))
             .chain(
                 [
                     "--help",
@@ -937,7 +1110,7 @@ fn completions(shell: &str) -> String {
                 for grandchild in child.children {
                     let _ = writeln!(text, "complete -c tiacore -n '__fish_seen_subcommand_from {}' -a '{}'", child.name, grandchild.name);
                 }
-                for flag in child.flags {
+                for flag in child.flags() {
                     let _ = writeln!(text, "complete -c tiacore -n '__fish_seen_subcommand_from {}' -l '{}'", child.name, flag.name);
                 }
             }

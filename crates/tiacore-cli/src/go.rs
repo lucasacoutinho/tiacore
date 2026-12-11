@@ -1,23 +1,14 @@
 use std::{collections::BTreeMap, ffi::OsStr};
 
 use tiacore_adapters::go::{self, Options};
-use tiacore_engine::plan::protocol::UnknownChange;
 use tiacore_wire::TiaError;
 
-use crate::{dispatch::Invocation, io::invalid, CliIo};
+use crate::{dispatch::Invocation, io::invalid, runner, CliIo};
 
 const SDK_ENVIRONMENT: &str = "TIACORE_GO_ENVIRONMENT";
 
 pub(crate) fn run(args: &Invocation, io: &mut CliIo<'_>) -> Result<i32, TiaError> {
-    let on_unknown_change = match args.get("on-unknown-change").unwrap_or("full") {
-        "full" => UnknownChange::Full,
-        "ignore" => UnknownChange::Ignore,
-        other => {
-            return Err(invalid(format!(
-                "--on-unknown-change must be full or ignore, got {other:?}"
-            )))
-        }
-    };
+    let on_unknown_change = runner::on_unknown_change(args)?;
     let mut environment = io.env.clone();
     let test_environment = environment
         .remove(OsStr::new(SDK_ENVIRONMENT))

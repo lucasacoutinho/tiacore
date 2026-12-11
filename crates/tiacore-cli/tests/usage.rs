@@ -20,6 +20,11 @@ fn help_lists_command_groups_and_legacy_aliases() {
                 "protocol",
                 "doctor",
                 "devtools",
+                "cargo",
+                "go",
+                "gradle",
+                "k6",
+                "maestro",
             ][..],
         ),
         (&["artifacts"][..], &["publish", "promote"][..]),
@@ -97,6 +102,66 @@ fn help_lists_command_groups_and_legacy_aliases() {
     let short = binary(root.path(), &["-v"]);
     short.ok();
     assert_eq!(short.stdout, format!("tiacore v{VERSION}\n"));
+}
+
+#[test]
+fn native_runner_help_describes_flags_and_passthrough() {
+    let root = root();
+    for (name, arguments, flags) in [
+        (
+            "cargo",
+            "cargo-test-args",
+            &["cargo", "packages", "env-allow", "env-fingerprint-suffix"][..],
+        ),
+        (
+            "gradle",
+            "gradle-args",
+            &[
+                "test-root",
+                "source-root",
+                "reports-dir",
+                "task",
+                "require-reports",
+            ][..],
+        ),
+        (
+            "k6",
+            "k6-args",
+            &["profile-root", "allowed-profile", "max-concurrency"][..],
+        ),
+        (
+            "maestro",
+            "maestro-args",
+            &["flow-root", "include-tag", "exclude-tag", "max-concurrency"][..],
+        ),
+    ] {
+        let result = binary(root.path(), &[name, "--help"]);
+        result.ok();
+        assert!(result.stdout.contains(&format!(
+            "USAGE\n  tiacore {name} [flags] [-- <{arguments}>...]"
+        )));
+        let mut expected = vec![
+            "root",
+            "project",
+            "cache-dir",
+            "ignore-change",
+            "on-unknown-change",
+            "force",
+            "json",
+        ];
+        if name != "cargo" {
+            expected.extend(["graph", "command", "command-arg", "change"]);
+        }
+        expected.extend_from_slice(flags);
+        let listed: Vec<_> = result
+            .stdout
+            .lines()
+            .filter_map(|line| line.split_whitespace().next()?.strip_prefix("--"))
+            .collect();
+        for flag in expected {
+            assert!(listed.contains(&flag), "missing --{flag} in {name} help");
+        }
+    }
 }
 
 #[test]
