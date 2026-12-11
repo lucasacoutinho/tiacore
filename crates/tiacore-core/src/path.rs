@@ -38,6 +38,49 @@ pub open spec fn normalized(segments: Seq<Segment>) -> Option<Seq<Segment>> {
     }
 }
 
+proof fn resolve_clean(segments: Seq<Segment>)
+    ensures resolve(segments) is Some ==> clean(resolve(segments)->0)
+    decreases segments.len()
+{
+    if segments.len() > 0 {
+        resolve_clean(segments.drop_last());
+        if let Some(stack) = resolve(segments.drop_last()) {
+            match segments.last() {
+                Segment::Empty | Segment::Dot => {},
+                Segment::DotDot => {
+                    if stack.len() > 0 {
+                        assert(clean(stack.drop_last()));
+                    }
+                },
+                Segment::Name(_) => {
+                    assert(clean(stack.push(segments.last())));
+                },
+            }
+        }
+    }
+}
+
+pub proof fn normalize_clean(segments: Seq<Segment>, stack: Seq<Segment>)
+    requires normalized(segments) == Some(stack)
+    ensures clean(stack)
+{
+    resolve_clean(segments);
+}
+
+pub proof fn normalize_nonempty(segments: Seq<Segment>, stack: Seq<Segment>)
+    requires normalized(segments) == Some(stack)
+    ensures stack.len() > 0
+{}
+
+pub proof fn normalize_idem(segments: Seq<Segment>, stack: Seq<Segment>)
+    requires normalized(segments) == Some(stack)
+    ensures normalized(stack) == Some(stack)
+{
+    normalize_clean(segments, stack);
+    normalize_nonempty(segments, stack);
+    clean_resolves_to_self(stack);
+}
+
 pub proof fn parent_escape(segments: Seq<Segment>, at: int)
     requires
         0 <= at < segments.len(),
@@ -86,7 +129,6 @@ fn resolve_segments(segments: &[Segment]) -> (result: Result<Vec<Segment>, Segme
     while i < segments.len()
         invariant
             i <= segments@.len(),
-            clean(stack@),
             resolve(segments@.take(i as int)) == Some(stack@),
         decreases segments.len() - i,
     {
@@ -117,7 +159,10 @@ fn resolve_segments(segments: &[Segment]) -> (result: Result<Vec<Segment>, Segme
         assert(stack@ =~= Seq::<Segment>::empty());
         Err(SegmentRejection::Empty)
     } else {
-        proof { clean_resolves_to_self(stack@); }
+        proof {
+            normalize_clean(segments@, stack@);
+            normalize_idem(segments@, stack@);
+        }
         Ok(stack)
     }
 }

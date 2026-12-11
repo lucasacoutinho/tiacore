@@ -608,6 +608,7 @@ pub open spec fn selection_contract(p: &IndexedProblem, result: &IndexedSelectio
             && (forall |j: int| 0 <= j < i ==> trip(p, #[trigger] p.changes@[j]) is None),
         IndexedSelection::Only { items, groups, affected: seeds, visit_order } => {
             &&& forall |i: int| 0 <= i < p.changes@.len() ==> trip(p, #[trigger] p.changes@[i]) is None
+            &&& items@.len() == p.needs@.len()
             &&& forall |key: usize| (#[trigger] flag_set(groups@).contains(key)) ==
                 (key < p.group_count && group_hit(p, key))
             &&& forall |id: usize| flag_set(seeds@).contains(id) == affected(p, id)
@@ -641,6 +642,52 @@ pub fn select_indexed(p: &IndexedProblem) -> (selection: IndexedSelection)
     assert(selected@ =~= affected@);
     let (items, visit_order) = close(p, pending, selected);
     IndexedSelection::Only { items, groups, affected, visit_order }
+}
+
+/// The selected flags form a dependency-closed set.
+pub proof fn select_closed(p: &IndexedProblem, result: &IndexedSelection)
+    requires selection_contract(p, result), result is Only
+    ensures forall |id: usize, need: usize|
+        flag_set(result->Only_items@).contains(id)
+        && (#[trigger] p.needs@[id as int]@.contains(need))
+        ==> id < p.needs@.len() && flag_set(result->Only_items@).contains(need)
+{
+    assert(result->Only_items.len() == result->Only_items@.len());
+    let items = result->Only_items@;
+    assert forall |id: usize, need: usize|
+        flag_set(items).contains(id) && (#[trigger] p.needs@[id as int]@.contains(need))
+        implies id < p.needs@.len() && flag_set(items).contains(need) by {
+        flag_lookup(items, id);
+        assert(closed(p, flag_set(items)));
+    }
+}
+
+pub proof fn selected_in_catalog(p: &IndexedProblem, result: &IndexedSelection)
+    requires p.well_formed(), selection_contract(p, result), result is Only
+    ensures
+        forall |id: usize| (#[trigger] flag_set(result->Only_items@).contains(id))
+            ==> id < p.needs@.len(),
+        forall |key: usize| (#[trigger] flag_set(result->Only_groups@).contains(key))
+            ==> key < p.group_count,
+{
+    assert(result->Only_items.len() == result->Only_items@.len());
+    assert forall |id: usize| (#[trigger] flag_set(result->Only_items@).contains(id))
+        implies id < p.needs@.len() by {
+        flag_lookup(result->Only_items@, id);
+    }
+}
+
+pub proof fn select_full_trips(p: &IndexedProblem, result: &IndexedSelection)
+    requires selection_contract(p, result), result is Full
+    ensures
+        p.changes@.contains(result->Full_path),
+        trip(p, result->Full_path) == Some(result->Full_kind),
+{
+    let i = choose |i: int| 0 <= i < p.changes@.len()
+        && p.changes@[i] == result->Full_path
+        && trip(p, result->Full_path) == Some(result->Full_kind)
+        && (forall |j: int| 0 <= j < i ==> trip(p, #[trigger] p.changes@[j]) is None);
+    assert(p.changes@[i] == result->Full_path);
 }
 
 pub proof fn failsafe_structural(p: &IndexedProblem, result: &IndexedSelection, path: usize)

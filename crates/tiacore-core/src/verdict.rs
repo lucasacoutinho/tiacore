@@ -50,6 +50,56 @@ pub open spec fn absent_from(executed: Seq<usize>) -> spec_fn(usize) -> bool {
     |id: usize| !executed.contains(id)
 }
 
+pub open spec fn ran_every_expected(expected: Seq<usize>, executed: Seq<usize>) -> bool {
+    forall |id: usize| #[trigger] expected.contains(id) ==> executed.contains(id)
+}
+
+pub proof fn missed_iff(expected: Seq<usize>, executed: Seq<usize>)
+    ensures (expected.filter(absent_from(executed)).len() == 0)
+        == ran_every_expected(expected, executed)
+{
+    let predicate = absent_from(executed);
+    let missed = expected.filter(predicate);
+    if missed.len() == 0 {
+        assert forall |id: usize| #[trigger] expected.contains(id) implies executed.contains(id) by {
+            if !executed.contains(id) {
+                let i = choose |i: int| 0 <= i < expected.len() && expected[i] == id;
+                expected.lemma_filter_contains(predicate, i);
+            }
+        }
+    } else {
+        assert(missed.contains(missed[0]));
+        expected.lemma_filter_contains_rev(predicate, missed[0]);
+        expected.lemma_filter_pred(predicate, 0);
+        assert(!ran_every_expected(expected, executed));
+    }
+}
+
+pub proof fn verified_iff(
+    expected: Seq<usize>, executed: Seq<usize>, guards: Guards, verdict: &Verdict<usize>,
+)
+    requires
+        verdict.missed@ == expected.filter(absent_from(executed)),
+        verdict.verified == (verdict.missed@.len() == 0 && guards.pass()),
+    ensures verdict.verified == (ran_every_expected(expected, executed)
+        && guards.selective_complete && guards.full_complete && guards.outcomes_equal
+        && guards.dependencies_equal && (guards.coverage_checked ==> guards.coverage_equal))
+{
+    missed_iff(expected, executed);
+}
+
+pub proof fn miss_fails(
+    expected: Seq<usize>, executed: Seq<usize>, guards: Guards, verdict: &Verdict<usize>, id: usize,
+)
+    requires
+        verdict.missed@ == expected.filter(absent_from(executed)),
+        verdict.verified == (verdict.missed@.len() == 0 && guards.pass()),
+        expected.contains(id), !executed.contains(id),
+    ensures !verdict.verified
+{
+    verified_iff(expected, executed, guards, verdict);
+}
+
 pub fn compute_indexed_verdict(
     expected: &[usize], executed: &[usize], guards: Guards,
 ) -> (verdict: Verdict<usize>)
@@ -57,6 +107,7 @@ pub fn compute_indexed_verdict(
         verdict.missed@ == expected@.filter(absent_from(executed@)),
         verdict.verified == (verdict.missed@.len() == 0 && guards.pass()),
         verdict.verified == (verdict.issues@.len() == 0),
+        verdict.verified == (ran_every_expected(expected@, executed@) && guards.pass()),
 {
     let mut missed = Vec::new();
     let mut i = 0;
@@ -111,7 +162,9 @@ pub fn compute_indexed_verdict(
     if guards.coverage_checked && !guards.coverage_equal {
         issues.push(VerdictIssue::CoverageMismatch);
     }
-    Verdict { verified: issues.is_empty(), issues, missed }
+    let verdict = Verdict { verified: issues.is_empty(), issues, missed };
+    proof { verified_iff(expected@, executed@, guards, &verdict); }
+    verdict
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -148,6 +201,23 @@ pub open spec fn outcomes_agree(left: SuiteObservation, right: SuiteObservation)
     &&& left.effective() != Some(Outcome::Unknown)
 }
 
+pub open spec fn phase_outcomes_agree(phases: Seq<(SuiteObservation, SuiteObservation)>) -> bool {
+    forall |i: int| 0 <= i < phases.len() ==> outcomes_agree((#[trigger] phases[i]).0, phases[i].1)
+}
+
+pub proof fn verified_unselected_passes(
+    verdict: &Verdict<usize>, guards: Guards, phases: Seq<(SuiteObservation, SuiteObservation)>, i: int,
+)
+    requires
+        verdict.verified == (verdict.missed@.len() == 0 && guards.pass()), verdict.verified,
+        guards.outcomes_equal == phase_outcomes_agree(phases),
+        0 <= i < phases.len(), phases[i].0.ran is None,
+        phases[i].0.in_scope || phases[i].1.in_scope || phases[i].1.ran is Some,
+    ensures phases[i].0.in_scope, phases[i].1.effective() == Some(Outcome::Passed)
+{
+    assert(outcomes_agree(phases[i].0, phases[i].1));
+}
+
 pub proof fn unknown_never_agrees(left: SuiteObservation, right: SuiteObservation)
     requires left.effective() == Some(Outcome::Unknown) || right.effective() == Some(Outcome::Unknown)
     ensures !outcomes_agree(left, right)
@@ -159,8 +229,7 @@ pub proof fn unselected_failure_detected(selective: SuiteObservation, full: Suit
 {}
 
 pub fn indexed_suite_outcomes_equal(phases: &[(SuiteObservation, SuiteObservation)]) -> (equal: bool)
-    ensures equal == (forall |i: int| 0 <= i < phases@.len()
-        ==> outcomes_agree((#[trigger] phases@[i]).0, phases@[i].1))
+    ensures equal == phase_outcomes_agree(phases@)
 {
     let mut i = 0;
     while i < phases.len()

@@ -60,14 +60,44 @@ fn edge_with_collection(edge: &TestEdge, collection: &[usize]) -> (result: TestE
     TestEdge { id: edge.id, deps }
 }
 
-pub fn update_full(observed: Vec<usize>, executed: &[TestEdge]) -> (result: FileEvidence)
+pub open spec fn full_update(observed: Seq<usize>, executed: Seq<TestEdge>, result: &FileEvidence) -> bool {
+    &&& result.collection@ == observed
+    &&& result.tests@.len() == executed.len()
+    &&& forall |i: int| 0 <= i < executed.len() ==>
+            (#[trigger] result.tests@[i]).id == executed[i].id
+                && result.tests@[i].deps@ == executed[i].deps@ + observed
+}
+
+pub proof fn full_replaces(observed: Seq<usize>, executed: Seq<TestEdge>, result: &FileEvidence)
+    requires full_update(observed, executed, result)
     ensures
-        result.collection@ == observed@,
-        covered(&result),
-        result.tests@.len() == executed@.len(),
-        forall |i: int| 0 <= i < executed@.len() ==>
-            (#[trigger] result.tests@[i]).id == executed@[i].id
-                && result.tests@[i].deps@ == executed@[i].deps@ + observed@,
+        result.collection@ == observed,
+        forall |edge: TestEdge| #[trigger] result.tests@.contains(edge) ==>
+            exists |source: TestEdge| #[trigger] executed.contains(source)
+                && edge.id == source.id && edge.deps@ == source.deps@ + observed,
+{
+    assert forall |edge: TestEdge| #[trigger] result.tests@.contains(edge) implies
+        exists |source: TestEdge| #[trigger] executed.contains(source)
+            && edge.id == source.id && edge.deps@ == source.deps@ + observed by {
+        let i = choose |i: int| 0 <= i < result.tests@.len() && result.tests@[i] == edge;
+        assert(result.tests@[i].deps@ == executed[i].deps@ + observed);
+        assert(executed.contains(executed[i]));
+    }
+}
+
+pub proof fn full_covered(observed: Seq<usize>, executed: Seq<TestEdge>, result: &FileEvidence)
+    requires full_update(observed, executed, result)
+    ensures covered(result)
+{
+    assert forall |i: int, path: usize| #![trigger result.tests@[i], result.collection@.contains(path)]
+        0 <= i < result.tests@.len() && result.collection@.contains(path)
+        implies result.tests@[i].deps@.contains(path) by {
+        assert(result.tests@[i].deps@ == executed[i].deps@ + observed);
+    }
+}
+
+pub fn update_full(observed: Vec<usize>, executed: &[TestEdge]) -> (result: FileEvidence)
+    ensures full_update(observed@, executed@, &result), covered(&result)
 {
     let mut tests = Vec::new();
     let mut i = 0;
@@ -83,12 +113,7 @@ pub fn update_full(observed: Vec<usize>, executed: &[TestEdge]) -> (result: File
         i += 1;
     }
     let result = FileEvidence { collection: observed, tests };
-    assert forall |i: int, path: usize| #![trigger result.tests@[i], result.collection@.contains(path)]
-        0 <= i < result.tests@.len() && result.collection@.contains(path)
-        implies result.tests@[i].deps@.contains(path) by {
-        assert(result.tests@[i].deps@ == executed@[i].deps@ + result.collection@);
-    }
-    assert(covered(&result));
+    proof { full_covered(result.collection@, executed@, &result); }
     result
 }
 
@@ -120,6 +145,67 @@ pub open spec fn added_tests(previous: Seq<TestEdge>) -> spec_fn(TestEdge) -> bo
     |edge: TestEdge| !has_test(previous, edge.id)
 }
 
+pub open spec fn partial_test_update(
+    previous: Seq<TestEdge>, executed: Seq<TestEdge>, result: &FileEvidence,
+) -> bool {
+    let added = executed.filter(added_tests(previous));
+    &&& result.tests@.len() == previous.len() + added.len()
+    &&& forall |i: int| 0 <= i < previous.len() ==>
+        #[trigger] replaces_edge(previous, executed, result.collection@, result.tests@, i)
+    &&& forall |i: int| 0 <= i < added.len() ==> {
+        let edge = #[trigger] result.tests@[previous.len() + i];
+        edge.id == added[i].id && edge.deps@ == added[i].deps@ + result.collection@
+    }
+}
+
+pub proof fn partial_keeps_collection(
+    previous: &FileEvidence, observed: Seq<usize>, result: &FileEvidence,
+)
+    requires result.collection@ == previous.collection@ + observed
+    ensures forall |path: usize| #[trigger] previous.collection@.contains(path)
+        ==> result.collection@.contains(path)
+{}
+
+pub proof fn partial_keeps_observed(
+    previous: &FileEvidence, observed: Seq<usize>, result: &FileEvidence,
+)
+    requires result.collection@ == previous.collection@ + observed
+    ensures forall |path: usize| #[trigger] observed.contains(path)
+        ==> result.collection@.contains(path)
+{}
+
+pub proof fn partial_covered(previous: Seq<TestEdge>, executed: Seq<TestEdge>, result: &FileEvidence)
+    requires partial_test_update(previous, executed, result)
+    ensures covered(result)
+{
+    assert forall |i: int, path: usize| #![trigger result.tests@[i], result.collection@.contains(path)]
+        0 <= i < result.tests@.len() && result.collection@.contains(path)
+        implies result.tests@[i].deps@.contains(path) by {
+        if i < previous.len() {
+            assert(replaces_edge(previous, executed, result.collection@, result.tests@, i));
+        } else {
+            let j = i - previous.len();
+            let added = executed.filter(added_tests(previous));
+            assert(result.tests@[previous.len() + j].deps@ == added[j].deps@ + result.collection@);
+        }
+    }
+}
+
+pub proof fn partial_replayed_keeps_deps(
+    previous: &FileEvidence, executed: Seq<TestEdge>, result: &FileEvidence, i: int,
+)
+    requires
+        partial_test_update(previous.tests@, executed, result),
+        0 <= i < previous.tests@.len(), !has_test(executed, previous.tests@[i].id),
+    ensures
+        i < result.tests@.len(), result.tests@[i].id == previous.tests@[i].id,
+        result.tests@[i].deps@ == previous.tests@[i].deps@ + result.collection@,
+        forall |path: usize| #[trigger] previous.tests@[i].deps@.contains(path)
+            ==> result.tests@[i].deps@.contains(path),
+{
+    assert(replaces_edge(previous.tests@, executed, result.collection@, result.tests@, i));
+}
+
 pub fn update_partial(
     previous: &FileEvidence, observed: &[usize], executed: &[TestEdge],
 ) -> (result: FileEvidence)
@@ -128,17 +214,9 @@ pub fn update_partial(
         result.collection@ == previous.collection@ + observed@,
         forall |path: usize| previous.collection@.contains(path) || observed@.contains(path)
             ==> result.collection@.contains(path),
-        result.tests@.len() == previous.tests@.len()
-            + executed@.filter(added_tests(previous.tests@)).len(),
-        forall |i: int| 0 <= i < executed@.filter(added_tests(previous.tests@)).len() ==> {
-            let edge = #[trigger] result.tests@[previous.tests@.len() + i];
-            let observed_edge = executed@.filter(added_tests(previous.tests@))[i];
-            edge.id == observed_edge.id && edge.deps@ == observed_edge.deps@ + result.collection@
-        },
+        partial_test_update(previous.tests@, executed@, &result),
         partial_replayed_keeps(previous, executed@, &result),
         result.tests@.len() >= previous.tests@.len(),
-        forall |i: int| 0 <= i < previous.tests@.len() ==>
-            #[trigger] replaces_edge(previous.tests@, executed@, result.collection@, result.tests@, i),
 {
     let mut collection = Vec::new();
     append(&mut collection, &previous.collection);
@@ -153,8 +231,6 @@ pub fn update_partial(
             tests@.len() == i,
             forall |j: int| 0 <= j < i ==>
                 #[trigger] replaces_edge(previous.tests@, executed@, collection@, tests@, j),
-            forall |j: int, path: usize| #![trigger tests@[j], collection@.contains(path)]
-                0 <= j < i && collection@.contains(path) ==> tests@[j].deps@.contains(path),
         decreases previous.tests.len() - i,
     {
         let old_edge = &previous.tests[i];
@@ -166,14 +242,6 @@ pub fn update_partial(
         let ghost before = tests@;
         tests.push(edge_with_collection(edge, &collection));
         proof {
-            assert forall |j: int, path: usize| #![trigger tests@[j], collection@.contains(path)]
-                0 <= j <= i && collection@.contains(path) implies tests@[j].deps@.contains(path) by {
-                if j == i {
-                    assert(tests@[j].deps@ == edge.deps@ + collection@);
-                } else {
-                    assert(before[j].deps@.contains(path));
-                }
-            }
             if let Some(j) = replacement {
                 assert(executed@[j as int].id == old_edge.id);
             }
@@ -200,8 +268,6 @@ pub fn update_partial(
                 let observed_edge = executed@.take(i as int).filter(added_tests(previous.tests@))[j];
                 edge.id == observed_edge.id && edge.deps@ == observed_edge.deps@ + collection@
             },
-            forall |j: int, path: usize| #![trigger tests@[j], collection@.contains(path)]
-                0 <= j < tests@.len() && collection@.contains(path) ==> tests@[j].deps@.contains(path),
         decreases executed.len() - i,
     {
         let ghost before = tests@;
@@ -209,15 +275,6 @@ pub fn update_partial(
         let is_new = find_test(&previous.tests, edge.id).is_none();
         if is_new {
             tests.push(edge_with_collection(edge, &collection));
-            assert forall |j: int, path: usize| #![trigger tests@[j], collection@.contains(path)]
-                0 <= j < tests@.len() && collection@.contains(path)
-                implies tests@[j].deps@.contains(path) by {
-                if j == before.len() {
-                    assert(tests@[j].deps@ == edge.deps@ + collection@);
-                } else {
-                    assert(before[j].deps@.contains(path));
-                }
-            }
         }
         proof {
             let predicate = added_tests(previous.tests@);
@@ -246,19 +303,17 @@ pub fn update_partial(
         by {
             assert(replaces_edge(previous.tests@, executed@, result.collection@, retained, i));
         }
-        assert forall |path: usize| previous.collection@.contains(path) || observed@.contains(path)
-            implies result.collection@.contains(path) by {
-            assert(result.collection@ == previous.collection@ + observed@);
-        }
+        partial_keeps_collection(previous, observed@, &result);
+        partial_keeps_observed(previous, observed@, &result);
+        partial_covered(previous.tests@, executed@, &result);
         assert forall |i: int| 0 <= i < previous.tests@.len()
             && !has_test(executed@, (#[trigger] previous.tests@[i]).id) implies
             result.tests@[i].id == previous.tests@[i].id
             && result.tests@[i].deps@ == previous.tests@[i].deps@ + result.collection@
         by {
-            assert(replaces_edge(previous.tests@, executed@, result.collection@, result.tests@, i));
+            partial_replayed_keeps_deps(previous, executed@, &result, i);
         }
         assert(partial_replayed_keeps(previous, executed@, &result));
-        assert(covered(&result));
     }
     result
 }

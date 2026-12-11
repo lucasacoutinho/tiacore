@@ -252,26 +252,97 @@ fn collect_edges(fragments: &[Fragment]) -> (result: (Vec<Record>, bool))
     (records, coverage_complete)
 }
 
-pub fn merge_frags(fragments: &[Fragment]) -> (result: Option<Merged>)
-    ensures
-        match result {
-            Some(merged) => {
-                &&& fragments@.len() > 0 && merged.complete
-                &&& forall |slot: usize| 1 <= slot <= fragments@[0].total ==>
-                    #[trigger] slot_exists(fragments@, slot) && unambiguous(fragments@, slot)
-                &&& merged.coverage_complete == (forall |i: int| #[trigger] admitted(fragments@, i)
-                    ==> fragments@[i].coverage_complete)
-                &&& functional(merged.edges@)
-                &&& forall |pair: Record| (#[trigger] merged.edges@.contains(pair))
-                    == input_edges(fragments@, fragments@.len() as int, pair)
-            },
-            None => fragments@.len() == 0
-                || (exists |slot: usize| 1 <= slot <= fragments@[0].total
-                    && (!#[trigger] slot_exists(fragments@, slot) || !unambiguous(fragments@, slot)))
-                || (exists |k: usize, a: usize, b: usize| a != b
-                    && #[trigger] input_edges(fragments@, fragments@.len() as int, (k, a))
-                    && #[trigger] input_edges(fragments@, fragments@.len() as int, (k, b))),
+pub open spec fn merge_contract(fragments: Seq<Fragment>, result: &Option<Merged>) -> bool {
+    match result {
+        Some(merged) => {
+            &&& fragments.len() > 0 && merged.complete
+            &&& forall |slot: usize| 1 <= slot <= fragments[0].total ==>
+                #[trigger] slot_exists(fragments, slot) && unambiguous(fragments, slot)
+            &&& merged.coverage_complete == (forall |i: int| #[trigger] admitted(fragments, i)
+                ==> fragments[i].coverage_complete)
+            &&& functional(merged.edges@)
+            &&& forall |pair: Record| (#[trigger] merged.edges@.contains(pair))
+                == input_edges(fragments, fragments.len() as int, pair)
         },
+        None => fragments.len() == 0
+            || (exists |slot: usize| 1 <= slot <= fragments[0].total
+                && (!#[trigger] slot_exists(fragments, slot) || !unambiguous(fragments, slot)))
+            || (exists |k: usize, a: usize, b: usize| a != b
+                && #[trigger] input_edges(fragments, fragments.len() as int, (k, a))
+                && #[trigger] input_edges(fragments, fragments.len() as int, (k, b))),
+    }
+}
+
+pub proof fn merge_complete(fragments: Seq<Fragment>, result: &Option<Merged>, slot: usize)
+    requires
+        merge_contract(fragments, result), result is Some,
+        1 <= slot <= fragments[0].total,
+    ensures
+        fragments.len() > 0, result->0.complete,
+        slot_exists(fragments, slot), unambiguous(fragments, slot),
+{}
+
+pub proof fn merge_missing(fragments: Seq<Fragment>, result: &Option<Merged>, slot: usize)
+    requires
+        merge_contract(fragments, result), fragments.len() > 0,
+        1 <= slot <= fragments[0].total, !slot_exists(fragments, slot),
+    ensures result is None
+{
+    if result is Some {
+        merge_complete(fragments, result, slot);
+    }
+}
+
+/// A required slot cannot be filled by fragments that fail admission.
+pub proof fn merge_incompatible_slot(fragments: Seq<Fragment>, result: &Option<Merged>, slot: usize)
+    requires
+        merge_contract(fragments, result), fragments.len() > 0,
+        1 <= slot <= fragments[0].total,
+        forall |i: int| 0 <= i < fragments.len() && (#[trigger] fragments[i]).index == slot
+            ==> !accepts(&fragments[0], &fragments[i]),
+    ensures result is None
+{
+    if slot_exists(fragments, slot) {
+        let i = choose |i: int| admitted(fragments, i) && fragments[i].index == slot;
+        assert(!accepts(&fragments[0], &fragments[i]));
+    }
+    merge_missing(fragments, result, slot);
+}
+
+pub proof fn merge_generation_conflict(
+    fragments: Seq<Fragment>, result: &Option<Merged>, i: int, j: int,
+)
+    requires
+        merge_contract(fragments, result), admitted(fragments, i), admitted(fragments, j),
+        fragments[i].index == fragments[j].index,
+        fragments[i].generation != fragments[j].generation,
+    ensures result is None
+{
+    if result is Some {
+        let slot = fragments[i].index;
+        merge_complete(fragments, result, slot);
+        assert(!unambiguous(fragments, slot));
+    }
+}
+
+pub proof fn merge_record_conflict(
+    fragments: Seq<Fragment>, result: &Option<Merged>, key: usize, a: usize, b: usize,
+)
+    requires
+        merge_contract(fragments, result), a != b,
+        input_edges(fragments, fragments.len() as int, (key, a)),
+        input_edges(fragments, fragments.len() as int, (key, b)),
+    ensures result is None
+{
+    if let Some(merged) = result {
+        assert(merged.edges@.contains((key, a)));
+        assert(merged.edges@.contains((key, b)));
+        assert(!functional(merged.edges@));
+    }
+}
+
+pub fn merge_frags(fragments: &[Fragment]) -> (result: Option<Merged>)
+    ensures merge_contract(fragments@, &result)
 {
     if fragments.is_empty() {
         return None;
@@ -288,6 +359,8 @@ pub fn merge_frags(fragments: &[Fragment]) -> (result: Option<Merged>)
         checked += 1;
         if !check_slot(fragments, checked) {
             assert(!slot_exists(fragments@, checked) || !unambiguous(fragments@, checked));
+            assert(exists |slot: usize| 1 <= slot <= fragments@[0].total
+                && (!#[trigger] slot_exists(fragments@, slot) || !unambiguous(fragments@, slot)));
             return None;
         }
     }
