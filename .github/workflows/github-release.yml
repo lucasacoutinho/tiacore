@@ -6,6 +6,10 @@ on:
       revision:
         required: true
         type: string
+      assets_artifact:
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       revision:
@@ -26,9 +30,19 @@ jobs:
           ref: ${{ inputs.revision }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/download-artifact@v8
+        if: inputs.assets_artifact != ''
+        with:
+          name: ${{ inputs.assets_artifact }}
+          path: ${{ runner.temp }}/release-assets
+      - name: Verify release assets
+        if: inputs.assets_artifact != ''
+        working-directory: ${{ runner.temp }}/release-assets
+        run: sha256sum --check SHA256SUMS.txt
       - name: Verify the published commit and sync release notes
         env:
           GH_TOKEN: ${{ github.token }}
+          ASSETS_ARTIFACT: ${{ inputs.assets_artifact }}
         run: |
           version=$(jq -er .version package.json)
           tag="v$version"
@@ -67,4 +81,8 @@ jobs:
           else
             gh release create "$tag" --verify-tag --title "tiacore $version" "${flags[@]}" --generate-notes \
               --notes "[Changelog](https://github.com/$GITHUB_REPOSITORY/blob/$tag/CHANGELOG.md) · [npm package](https://www.npmjs.com/package/@lucasacoutinho/tiacore/v/$version)"
+          fi
+
+          if [[ -n "$ASSETS_ARTIFACT" ]]; then
+            gh release upload "$tag" "$RUNNER_TEMP/release-assets/"* --clobber
           fi
