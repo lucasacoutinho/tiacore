@@ -123,7 +123,8 @@ impl TiaWorkspaceRunner {
         self.run_with(run_command_lane)
     }
 
-    /// Uses a caller-provided executor. A false `success` or nonzero `status` fails a lane.
+    /// Uses a caller-provided executor. Ready lanes are considered in lane ID order.
+    /// A false `success` or nonzero `status` fails a lane.
     pub fn run_with(
         &self,
         execute: impl Fn(&TiaWorkspaceLane, &Path) -> Result<Value, TiaError> + Sync,
@@ -131,14 +132,14 @@ impl TiaWorkspaceRunner {
         let root =
             std::path::absolute(self.options.root.as_deref().unwrap_or(".")).map_err(io_error)?;
         let lanes = &self.options.lanes;
-        let mut schedule = Schedule::new(&self.dependencies);
+        let mut schedule = Schedule::new(&self.dependencies, lanes);
         thread::scope(|scope| {
             let (send, receive) = mpsc::channel();
             loop {
                 for (index, outcome) in receive.try_iter() {
                     schedule.finish(index, outcome, lanes);
                 }
-                let next = schedule.ready.iter().copied().find(|&index| {
+                let next = schedule.ready.iter().copied().find(|&(_, index)| {
                     schedule
                         .block_reason(index, lanes, self.options.fail_fast)
                         .is_some()
@@ -148,8 +149,8 @@ impl TiaWorkspaceRunner {
                                 .iter()
                                 .all(|lock| !schedule.locks.contains(lock.as_str())))
                 });
-                if let Some(index) = next {
-                    schedule.ready.remove(&index);
+                if let Some(entry @ (_, index)) = next {
+                    schedule.ready.remove(&entry);
                     let lane = &lanes[index];
                     if let Some(error) = schedule.block_reason(index, lanes, self.options.fail_fast)
                     {
@@ -162,6 +163,7 @@ impl TiaWorkspaceRunner {
                                 result: None,
                                 status: LaneStatus::Blocked,
                             },
+                            lanes,
                         );
                         continue;
                     }
@@ -257,7 +259,7 @@ struct Schedule<'a> {
     dependencies: &'a [Vec<usize>],
     dependents: Vec<Vec<usize>>,
     remaining: Vec<usize>,
-    ready: BTreeSet<usize>,
+    ready: BTreeSet<(&'a str, usize)>,
     results: Vec<Option<TiaWorkspaceLaneResult>>,
     locks: HashSet<&'a str>,
     active: usize,
@@ -265,7 +267,7 @@ struct Schedule<'a> {
 }
 
 impl<'a> Schedule<'a> {
-    fn new(dependencies: &'a [Vec<usize>]) -> Self {
+    fn new(dependencies: &'a [Vec<usize>], lanes: &'a [TiaWorkspaceLane]) -> Self {
         let mut dependents = vec![Vec::new(); dependencies.len()];
         for (index, deps) in dependencies.iter().enumerate() {
             for &dep in deps {
@@ -279,7 +281,9 @@ impl<'a> Schedule<'a> {
             ready: dependencies
                 .iter()
                 .enumerate()
-                .filter_map(|(index, deps)| deps.is_empty().then_some(index))
+                .filter_map(|(index, deps)| {
+                    deps.is_empty().then_some((lanes[index].id.as_str(), index))
+                })
                 .collect(),
             results: vec![None; dependencies.len()],
             locks: HashSet::new(),
@@ -308,22 +312,32 @@ impl<'a> Schedule<'a> {
             })
     }
 
-    fn record(&mut self, index: usize, result: TiaWorkspaceLaneResult) {
+    fn record(
+        &mut self,
+        index: usize,
+        result: TiaWorkspaceLaneResult,
+        lanes: &'a [TiaWorkspaceLane],
+    ) {
         self.failed |= result.status == LaneStatus::Failed;
         self.results[index] = Some(result);
         for &dependent in &self.dependents[index] {
             self.remaining[dependent] -= 1;
             if self.remaining[dependent] == 0 {
-                self.ready.insert(dependent);
+                self.ready.insert((lanes[dependent].id.as_str(), dependent));
             }
         }
     }
 
-    fn finish(&mut self, index: usize, result: TiaWorkspaceLaneResult, lanes: &[TiaWorkspaceLane]) {
+    fn finish(
+        &mut self,
+        index: usize,
+        result: TiaWorkspaceLaneResult,
+        lanes: &'a [TiaWorkspaceLane],
+    ) {
         self.active -= 1;
         for lock in &lanes[index].resource_locks {
             self.locks.remove(lock.as_str());
         }
-        self.record(index, result);
+        self.record(index, result, lanes);
     }
 }

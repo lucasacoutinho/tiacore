@@ -2,13 +2,17 @@ use std::collections::HashSet;
 
 use tiacore_core::verdict::{suite_outcomes_equal, Guards, Outcome, SuitePhaseOutcomes};
 use tiacore_scalar::{suite_outcome_agree, OUTCOME_FAILED, OUTCOME_PASSED, OUTCOME_UNKNOWN};
-use tiacore_wire::verification::{
-    TiaProtocolVerificationSnapshot, TiaSuiteOutcome, TiaVerificationIssueCode,
-    TiaVerificationRunnerResult, VerificationUnit,
+use tiacore_wire::{
+    canonical::canonical_graph,
+    protocol::TiaImpactGraph,
+    verification::{
+        TiaProtocolVerificationSnapshot, TiaSuiteOutcome, TiaVerificationIssueCode,
+        TiaVerificationRunnerResult, VerificationUnit,
+    },
 };
 
 use super::{
-    issues::{listed, plural, verdict_result},
+    issues::{listed, missed_failures, plural, verdict_result},
     protocol_selection::{audit_protocol_selection, plan_scope},
 };
 
@@ -62,12 +66,7 @@ fn outcomes_agree(left: &SuitePhaseOutcomes, right: &SuitePhaseOutcomes) -> bool
         })
 }
 
-fn dependencies_equal(
-    selective: &TiaProtocolVerificationSnapshot,
-    full: &TiaProtocolVerificationSnapshot,
-) -> bool {
-    let left = &selective.graph;
-    let right = &full.graph;
+fn ordered_dependencies_equal(left: &TiaImpactGraph, right: &TiaImpactGraph) -> bool {
     left.observations == right.observations
         && left.suites.len() == right.suites.len()
         && left.suites.iter().zip(&right.suites).all(|(a, b)| {
@@ -78,6 +77,14 @@ fn dependencies_equal(
         })
 }
 
+fn dependencies_equal(left: &TiaImpactGraph, right: &TiaImpactGraph) -> bool {
+    ordered_dependencies_equal(left, right)
+        || ordered_dependencies_equal(
+            &canonical_graph(left.clone()),
+            &canonical_graph(right.clone()),
+        )
+}
+
 pub fn compare_protocol_snapshots(
     selective: &TiaProtocolVerificationSnapshot,
     full: &TiaProtocolVerificationSnapshot,
@@ -85,6 +92,11 @@ pub fn compare_protocol_snapshots(
     let selection = audit_protocol_selection(selective, full);
     let left = phase_outcomes(selective);
     let right = phase_outcomes(full);
+    let failures = missed_failures(
+        &selective.executed_test_ids,
+        &full.executed_test_ids,
+        |id| full.suite_outcomes.get(id) == Some(&TiaSuiteOutcome::Failed),
+    );
     let full_ran: HashSet<_> = full.executed_test_ids.iter().map(String::as_str).collect();
     let unrun: Vec<_> = right
         .scope
@@ -99,10 +111,11 @@ pub fn compare_protocol_snapshots(
             selective_complete: selective.graph.complete,
             full_complete: full.graph.complete && unrun.is_empty(),
             outcomes_equal: outcomes_agree(&left, &right),
-            dependencies_equal: dependencies_equal(selective, full),
+            dependencies_equal: dependencies_equal(&selective.graph, &full.graph),
             coverage_checked: false,
             coverage_equal: true,
         },
+        &failures,
     );
     if full.graph.complete
         && !unrun.is_empty()

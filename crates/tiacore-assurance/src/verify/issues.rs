@@ -1,9 +1,13 @@
+use std::collections::HashSet;
+
 use tiacore_core::verdict::{compute_verdict, Guards, VerdictInput, VerdictIssue};
 use tiacore_scalar::verdict_verified;
 use tiacore_wire::verification::{
     TiaVerificationIssue, TiaVerificationIssueCode as Code, TiaVerificationRunnerResult,
     TiaVerificationSelection,
 };
+
+use crate::sorted_unique;
 
 pub(super) fn issue(
     code: Code,
@@ -30,11 +34,27 @@ pub(super) fn plural(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
+pub(super) fn missed_failures(
+    selective_executed: &[String],
+    full_executed: &[String],
+    failed: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let selective_executed: HashSet<_> = selective_executed.iter().map(String::as_str).collect();
+    sorted_unique(
+        full_executed
+            .iter()
+            .filter(|id| !selective_executed.contains(id.as_str()) && failed(id))
+            .cloned(),
+    )
+}
+
 pub(super) fn verdict_result(
     runner: &str,
     selection: TiaVerificationSelection,
-    guards: Guards,
+    mut guards: Guards,
+    missed_failures: &[String],
 ) -> TiaVerificationRunnerResult {
+    guards.outcomes_equal &= missed_failures.is_empty();
     let verdict = compute_verdict(&VerdictInput {
         expected: selection.expected_test_ids.clone(),
         executed: selection.executed_test_ids.clone(),
@@ -70,6 +90,13 @@ pub(super) fn verdict_result(
                 VerdictIssue::IncompleteFullGraph => (
                     Code::IncompleteGraph,
                     "full phase produced an incomplete graph".into(),
+                ),
+                VerdictIssue::OutcomeMismatch if !missed_failures.is_empty() => (
+                    Code::OutcomeMismatch,
+                    format!(
+                        "selective phase missed failures: {}",
+                        missed_failures.join(", ")
+                    ),
                 ),
                 VerdictIssue::OutcomeMismatch => (
                     Code::OutcomeMismatch,

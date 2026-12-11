@@ -9,7 +9,10 @@ use tiacore_wire::{
     },
 };
 
-use super::{issues::verdict_result, selection::audit_verification_selection};
+use super::{
+    issues::{missed_failures, verdict_result},
+    selection::audit_verification_selection,
+};
 
 type CoverageEvidence = BTreeMap<String, CoverageRecord>;
 const COVERAGE_DIFFERENCE_LIMIT: usize = 8;
@@ -25,6 +28,36 @@ fn outcomes(graph: &TiaRuntimeGraph) -> BTreeMap<&str, (&str, &str, CachedTestSt
             )
         })
         .collect()
+}
+
+fn same_paths(left: &[String], right: &[String]) -> bool {
+    if left == right {
+        return true;
+    }
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut left: Vec<_> = left.iter().collect();
+    let mut right: Vec<_> = right.iter().collect();
+    left.sort_unstable();
+    right.sort_unstable();
+    left == right
+}
+
+fn dependencies_equal(left: &TiaRuntimeGraph, right: &TiaRuntimeGraph) -> bool {
+    left.edges.len() == right.edges.len()
+        && left.edges.iter().all(|(file, sources)| {
+            right
+                .edges
+                .get(file)
+                .is_some_and(|other| same_paths(sources, other))
+        })
+        && left.test_edges.len() == right.test_edges.len()
+        && left.test_edges.iter().all(|(id, edge)| {
+            right.test_edges.get(id).is_some_and(|other| {
+                edge.file == other.file && same_paths(&edge.files, &other.files)
+            })
+        })
 }
 
 fn coverage_evidence(graph: &TiaRuntimeGraph) -> CoverageEvidence {
@@ -99,6 +132,16 @@ pub fn compare_verification_snapshots(
 ) -> TiaVerificationRunnerResult {
     let selection = audit_verification_selection(selective, full);
     let (left, right) = (&selective.graph, &full.graph);
+    let full_outcomes = outcomes(right);
+    let failures = missed_failures(
+        &selective.executed_test_ids,
+        &full.executed_test_ids,
+        |id| {
+            full_outcomes
+                .get(id)
+                .is_some_and(|(_, _, state)| *state == CachedTestState::Failed)
+        },
+    );
     let coverage_checked = left.coverage_complete || right.coverage_complete;
     let coverage = coverage_checked.then(|| (coverage_evidence(left), coverage_evidence(right)));
     let coverage_equal = coverage
@@ -110,11 +153,12 @@ pub fn compare_verification_snapshots(
         Guards {
             selective_complete: left.complete,
             full_complete: right.complete,
-            outcomes_equal: outcomes(left) == outcomes(right),
-            dependencies_equal: left.edges == right.edges && left.test_edges == right.test_edges,
+            outcomes_equal: outcomes(left) == full_outcomes,
+            dependencies_equal: dependencies_equal(left, right),
             coverage_checked,
             coverage_equal,
         },
+        &failures,
     );
     if let Some((left, right)) = coverage
         && let Some(issue) = result

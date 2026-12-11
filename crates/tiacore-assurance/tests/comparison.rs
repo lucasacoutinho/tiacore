@@ -57,6 +57,46 @@ fn runtime_clean_match_ignores_duration_and_reports_null_precision() {
 }
 
 #[test]
+fn runtime_reports_an_omitted_failure_even_with_identical_cached_outcomes() {
+    let mut selective = runtime(Selective);
+    let mut full = runtime(Full);
+    for snapshot in [&mut selective, &mut full] {
+        snapshot["graph"]["results"]["case"]["state"] = json!("failed");
+    }
+    let result = runtime_compare(&selective, &full);
+    assert!(!result.verified);
+    assert_eq!(codes(&result), [Code::SelectionMiss, Code::OutcomeMismatch]);
+    assert_eq!(
+        result.issues[1].message,
+        "selective phase missed failures: case"
+    );
+
+    full["executedTestIds"] = json!([]);
+    assert_eq!(
+        codes(&runtime_compare(&selective, &full)),
+        [Code::SelectionMiss]
+    );
+
+    full["executedTestIds"] = json!(["case"]);
+    selective["executedTestIds"] = json!(["case"]);
+    assert!(runtime_compare(&selective, &full).verified);
+}
+
+#[test]
+fn runtime_compares_dependency_paths_independent_of_their_order() {
+    let mut selective = runtime(Selective);
+    selective["graph"]["edges"]["test/example.test.ts"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    selective["graph"]["testEdges"]["case"]["files"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    assert!(runtime_compare(&selective, &runtime(Full)).verified);
+}
+
+#[test]
 fn runtime_missed_cases_follow_both_graphs_and_strict_planning() {
     for change in ["src/example.ts", "src/unknown.ts", "package.json"] {
         let mut selective = runtime(Selective);
@@ -200,16 +240,50 @@ fn protocol_catches_missed_and_unselected_failing_suites() {
     assert_eq!(result.selection.unwrap().expected_test_ids, ["a"]);
 
     full["suiteOutcomes"]["b"] = json!("failed");
+    let result = protocol_compare(&selective, &full);
+    assert!(!result.verified);
+    assert_eq!(codes(&result), [Code::OutcomeMismatch]);
     assert_eq!(
-        codes(&protocol_compare(&selective, &full)),
-        [Code::OutcomeMismatch]
+        result.issues[0].message,
+        "selective phase missed failures: b"
     );
+    assert!(result.selection.unwrap().missed_test_ids.is_empty());
     full["suiteOutcomes"]["b"] = json!("passed");
 
     selective["executedTestIds"] = json!([]);
     let result = protocol_compare(&selective, &full);
     assert_eq!(codes(&result), [Code::SelectionMiss]);
     assert_eq!(result.selection.unwrap().missed_test_ids, ["a"]);
+}
+
+#[test]
+fn protocol_compares_permuted_dependency_evidence() {
+    let mut fixture = protocol(Full);
+    fixture["graph"]["suites"].as_array_mut().unwrap().push(json!({
+        "adapter": "k6", "file": "tests/c.js", "id": "c", "project": "test", "dependsOn": ["a", "b"],
+    }));
+    fixture["graph"]["observations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "confidence": "exact", "kind": "import", "source": "src/c.js", "suiteId": "c",
+        }));
+    fixture["plan"]["selected"] = json!(["a", "b", "c"]);
+    fixture["executedTestIds"] = json!(["a", "b", "c"]);
+    fixture["suiteOutcomes"]["c"] = json!("passed");
+    let Some(TiaPhaseSnapshot::Protocol(full)) = read_snapshot(&fixture, Full) else {
+        panic!("invalid full protocol fixture");
+    };
+    let mut selective = full.clone();
+    selective.phase = Selective;
+    selective.graph.suites[2]
+        .depends_on
+        .as_mut()
+        .unwrap()
+        .reverse();
+    selective.graph.suites.reverse();
+    selective.graph.observations.reverse();
+    assert!(compare_protocol_snapshots(&selective, &full).verified);
 }
 
 #[test]

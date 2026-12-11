@@ -1643,6 +1643,7 @@ dependencies = [
  "pkcs8",
  "serde_json",
  "tiacore-artifacts",
+ "tiacore-assurance",
  "tiacore-core",
  "tiacore-engine",
  "tiacore-scalar",

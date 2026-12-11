@@ -78,6 +78,27 @@ fn workspace_runs_dependencies_first_with_receipt_in_config_order() {
 }
 
 #[test]
+fn workspace_serial_ties_follow_lane_id_in_either_config_order() {
+    for ids in [["z", "a"], ["a", "z"]] {
+        let runner = TiaWorkspaceRunner::new(TiaWorkspaceOptions {
+            concurrency: Some(1.0),
+            lanes: ids.map(|id| lane(id, &[])).to_vec(),
+            ..Default::default()
+        })
+        .unwrap();
+        let order = Mutex::new(Vec::new());
+        let outcome = runner
+            .run_with(|lane, _| {
+                order.lock().unwrap().push(lane.id.clone());
+                Ok(Value::Null)
+            })
+            .unwrap();
+        assert_eq!(order.into_inner().unwrap(), ["a", "z"]);
+        assert!(outcome.lanes.iter().map(|lane| lane.id.as_str()).eq(ids));
+    }
+}
+
+#[test]
 fn workspace_continues_independent_work_or_stops_it_according_to_fail_fast() {
     for fail_fast in [false, true] {
         let options = TiaWorkspaceOptions {

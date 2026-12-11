@@ -4,6 +4,8 @@
 #[cfg(test)]
 mod artifacts;
 #[cfg(test)]
+mod assurance;
+#[cfg(test)]
 mod canonical;
 #[cfg(test)]
 mod cycle;
