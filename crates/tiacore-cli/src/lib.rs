@@ -9,6 +9,7 @@ mod dispatch;
 mod doctor;
 mod doctor_checks;
 mod doctor_perf;
+mod go;
 mod io;
 mod observe;
 mod process;
@@ -68,24 +69,32 @@ fn execute(argv: &[String], args: &Invocation, io: &mut CliIo<'_>) -> std::io::R
     let span = observer.start_span(args.span_name(), None);
     let started = SystemTime::now();
     let clock = Instant::now();
-    let result = catch_unwind(AssertUnwindSafe(|| match args.action() {
-        Action::Plan
-        | Action::Merge
-        | Action::Inspect
-        | Action::Validate
-        | Action::Canonicalize => protocol::run(args, io),
-        Action::Publish | Action::Promote => artifacts::run(args, io),
-        Action::Adapter | Action::Execute => certify::run(args, io),
-        Action::Devtools => devtools::run(args, io),
-        Action::Doctor => doctor::run(args, io, observe::config(io), &observer, span.context()),
-        Action::Run => run::run(args, io),
-        Action::Verify => verify::run(args, io),
-        Action::Group => unreachable!("parser handles command groups"),
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        match args.action() {
+            Action::Plan
+            | Action::Merge
+            | Action::Inspect
+            | Action::Validate
+            | Action::Canonicalize => protocol::run(args, io),
+            Action::Publish | Action::Promote => artifacts::run(args, io),
+            Action::Adapter | Action::Execute => certify::run(args, io),
+            Action::Devtools => devtools::run(args, io),
+            Action::Doctor => doctor::run(args, io, observe::config(io), &observer, span.context()),
+            Action::Run => run::run(args, io),
+            Action::Verify => verify::run(args, io),
+            Action::Go => return go::run(args, io),
+            Action::Group => unreachable!("parser handles command groups"),
+        }
+        .map(|()| 0)
     }));
     let (outcome, result) = match result {
-        Ok(Ok(())) => {
+        Ok(Ok(0)) => {
             span.finish(SpanStatus::Success);
             (RunOutcome::Success, Ok(0))
+        }
+        Ok(Ok(status)) => {
+            span.finish(SpanStatus::Failure);
+            (RunOutcome::Failure, Ok(status))
         }
         Ok(Err(error)) => {
             span.finish(SpanStatus::Failure);

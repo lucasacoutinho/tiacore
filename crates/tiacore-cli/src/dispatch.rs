@@ -129,6 +129,50 @@ const ARTIFACT: &[Flag] = &[
 const GLOBAL_FLAGS: &str = "GLOBAL FLAGS\n  --help, -h                                                          Show help information\n  --version, -v                                                       Show version information\n  --wizard                                                            Start wizard mode for a command\n  --completions <bash|zsh|fish|powershell|sh|pwsh>                    Print shell completion script (choices: bash, zsh, fish, powershell, sh, pwsh)\n  --log-level <all|trace|debug|info|warn|warning|error|fatal|none>    Sets the minimum log level (choices: all, trace, debug, info, warn, warning, error, fatal, none)\n";
 const VERIFY_ARGUMENT: &str =
     "test command and its arguments; put it after `--` when it has options";
+const GO_FLAGS: &[Flag] = &[
+    flag("root", Text, "Go project root (default .)"),
+    flag(
+        "cache-dir",
+        Text,
+        "Go impact state directory (default .tia/go)",
+    ),
+    flag("go", Text, "Go executable (default go)"),
+    flag("project", Text, "override the main module project name"),
+    flag(
+        "packages",
+        Text,
+        "Go package pattern (repeatable, default ./...)",
+    )
+    .repeated(),
+    flag(
+        "ignore-change",
+        Text,
+        "ignore a changed-file glob (repeatable)",
+    )
+    .repeated(),
+    flag(
+        "env-allow",
+        Text,
+        "hash this environment variable only (repeatable)",
+    )
+    .repeated(),
+    flag(
+        "env-fingerprint-suffix",
+        Text,
+        "add a value to the environment fingerprint",
+    ),
+    flag(
+        "on-unknown-change",
+        Text,
+        "action for unknown changes (full or ignore)",
+    ),
+    flag("force", Boolean, "force a full package run"),
+    flag(
+        "json",
+        Boolean,
+        "print the plan as a JSON line before test output",
+    ),
+];
 const SHELLS: &[&str] = &["bash", "zsh", "fish", "powershell", "sh", "pwsh"];
 const LOG_LEVELS: &[&str] = &[
     "all", "trace", "debug", "info", "warn", "warning", "error", "fatal", "none",
@@ -150,6 +194,7 @@ pub(crate) enum Action {
     Doctor,
     Run,
     Verify,
+    Go,
 }
 
 pub(crate) struct Command {
@@ -196,7 +241,7 @@ const MERGE_COMMAND: Command = leaf("merge", "Merge runner-neutral impact graphs
 
 const ROOT: Command = group(
     "tiacore",
-    "Test impact analysis for TypeScript and JavaScript test suites",
+    "Test impact analysis for TypeScript, JavaScript, and Go test suites",
     &[
         PLAN_COMMAND,
         MERGE_COMMAND,
@@ -307,6 +352,12 @@ const ROOT: Command = group(
                 flag("output", Text, "write the verification receipt"),
             ],
         ),
+        leaf(
+            "go",
+            "Run Go tests selected by impact analysis",
+            Go,
+            GO_FLAGS,
+        ),
     ],
 );
 
@@ -352,10 +403,10 @@ impl Invocation {
         } else {
             ""
         };
-        let positional = if command.action == Verify {
-            " <command...>"
-        } else {
-            ""
+        let positional = match command.action {
+            Verify => " <command...>",
+            Go => " [-- <go-test-args>...]",
+            _ => "",
         };
         let mut text = format!(
             "DESCRIPTION\n  {}\n\nUSAGE\n  {}{subcommand} [flags]{positional}\n\n",
@@ -472,6 +523,7 @@ fn flag_token(arg: &str) -> bool {
 fn expand_short_flags(args: &[&str]) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut positional = false;
+    let mut go = false;
     for arg in args {
         if !positional
             && flag_token(arg)
@@ -480,6 +532,10 @@ fn expand_short_flags(args: &[&str]) -> Vec<String> {
             let (names, value) = cluster
                 .split_once('=')
                 .map_or((cluster, None), |(names, value)| (names, Some(value)));
+            if go && GO_FLAGS.iter().any(|flag| flag.name == names) {
+                tokens.push(format!("-{arg}"));
+                continue;
+            }
             let mut names = names.chars().peekable();
             while let Some(name) = names.next() {
                 if let Some(value) = value.filter(|_| names.peek().is_none()) {
@@ -489,6 +545,7 @@ fn expand_short_flags(args: &[&str]) -> Vec<String> {
                 }
             }
         } else {
+            go |= !positional && *arg == "go";
             positional |= *arg == "--";
             tokens.push((*arg).into());
         }
@@ -736,7 +793,7 @@ pub(crate) fn parse(args: &[&str]) -> Parsed {
             &format!("Missing required flag: --{}", flag.name),
         );
     }
-    if invocation.command.action != Verify && !invocation.arguments.is_empty() {
+    if !matches!(invocation.command.action, Verify | Go) && !invocation.arguments.is_empty() {
         let suffix = if invocation.arguments.len() == 1 {
             ""
         } else {
@@ -813,6 +870,9 @@ pub(crate) fn wizard(
         } else {
             argv.extend(invocation.arguments);
         }
+    } else if invocation.command.action == Go && !invocation.arguments.is_empty() {
+        argv.push("--".into());
+        argv.extend(invocation.arguments);
     }
     writeln!(
         io.stdout,

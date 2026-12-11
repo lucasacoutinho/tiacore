@@ -1536,6 +1536,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiacore-adapters"
+version = "3.0.0-rc.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tiacore-assurance",
+ "tiacore-core",
+ "tiacore-engine",
+ "tiacore-wire",
+]
+
+[[package]]
 name = "tiacore-artifacts"
 version = "3.0.0-rc.1"
 dependencies = [
@@ -1588,6 +1601,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "tempfile",
+ "tiacore-adapters",
  "tiacore-artifacts",
  "tiacore-assurance",
  "tiacore-core",
