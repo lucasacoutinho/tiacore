@@ -40,6 +40,11 @@ export interface RunnerKernel {
   readonly root: string
 }
 
+const excludedTestPath = (name: string) =>
+  slash(name)
+    .split('/')
+    .some((segment) => segment === 'node_modules' || segment === '.tia')
+
 /** Resolves glob patterns against `root`, absolute, de-duplicated and sorted. */
 export function resolveTestFiles(
   root: string,
@@ -48,10 +53,7 @@ export function resolveTestFiles(
   return [
     ...new Set(
       patterns.flatMap((pattern) =>
-        globSync(pattern, {
-          cwd: root,
-          exclude: ['**/node_modules/**', '**/.tia/**'],
-        })
+        globSync(pattern, { cwd: root, exclude: excludedTestPath })
           .map((file) => resolve(root, file))
           .filter((file) =>
             statSync(file, { throwIfNoEntry: false })?.isFile(),

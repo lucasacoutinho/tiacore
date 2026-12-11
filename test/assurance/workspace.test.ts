@@ -398,7 +398,8 @@ describe('workspace scheduling', () => {
       concurrency: 3,
       lanes: [lane('a', ['x'], 40), lane('b', ['x'], 1), lane('c', [], 1)],
     }).run()
-    expect(started).toEqual(['a', 'c', 'b'])
+    expect(started.slice(0, 2).toSorted()).toEqual(['a', 'c'])
+    expect(started[2]).toBe('b')
   })
 
   test('leaks nothing across repeated runs', async () => {

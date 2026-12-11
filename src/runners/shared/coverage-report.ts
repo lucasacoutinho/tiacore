@@ -90,25 +90,28 @@ export function selectCoverage(
   coverageMap.filter(selected)
   const warnings: string[] = []
   if (options.include !== null) {
-    for (const name of globSync(options.include, {
-      cwd: root,
-      exclude: options.exclude,
-    })) {
-      const file = resolve(root, name)
-      if (
-        coverageMap.data[file] !== undefined ||
-        !selected(file) ||
-        !statSync(file, { throwIfNoEntry: false })?.isFile()
-      )
-        continue
-      try {
-        const instrumenter = sourceInstrumenter(true)
-        instrumenter.instrumentSync(readFileSync(file, 'utf8'), file)
-        coverageMap.addFileCoverage(instrumenter.lastFileCoverage())
-      } catch (error) {
-        warnings.push(
-          `TIA coverage could not include ${slash(file)}: ${errorMessage(error)}`,
+    const exclude = (name: string) => excludes(slash(name))
+    const seen = new Set<string>()
+    for (const pattern of options.include) {
+      for (const name of globSync(pattern, { cwd: root, exclude })) {
+        const file = resolve(root, name)
+        if (
+          seen.has(file) ||
+          coverageMap.data[file] !== undefined ||
+          !selected(file) ||
+          !statSync(file, { throwIfNoEntry: false })?.isFile()
         )
+          continue
+        seen.add(file)
+        try {
+          const instrumenter = sourceInstrumenter(true)
+          instrumenter.instrumentSync(readFileSync(file, 'utf8'), file)
+          coverageMap.addFileCoverage(instrumenter.lastFileCoverage())
+        } catch (error) {
+          warnings.push(
+            `TIA coverage could not include ${slash(file)}: ${errorMessage(error)}`,
+          )
+        }
       }
     }
   }
