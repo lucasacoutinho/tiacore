@@ -9,6 +9,7 @@ members = [
   "crates/tiacore-observe",
   "crates/tiacore-engine",
   "crates/tiacore-assurance",
+  "crates/tiacore-cli",
   "crates/tiacore-napi",
   "crates/tiacore-ephyra",
   "crates/tiacore-tear-host",
