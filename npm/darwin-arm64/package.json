@@ -1,0 +1,38 @@
+{
+  "name": "@lucasacoutinho/tiacore-darwin-arm64",
+  "version": "3.0.0-rc.1",
+  "description": "Native tiacore addon and CLI for darwin-arm64",
+  "homepage": "https://github.com/lucasacoutinho/tiacore#readme",
+  "bugs": {
+    "url": "https://github.com/lucasacoutinho/tiacore/issues"
+  },
+  "license": "Apache-2.0",
+  "author": "Lucas Coutinho",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lucasacoutinho/tiacore.git"
+  },
+  "files": [
+    "NOTICE",
+    "index.darwin-arm64.node",
+    "bin/tiacore"
+  ],
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "index.darwin-arm64.node",
+  "exports": {
+    ".": "./index.darwin-arm64.node",
+    "./bin": "./bin/tiacore",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": "^22.12.0 || >=24.0.0"
+  }
+}

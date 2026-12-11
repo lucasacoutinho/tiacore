@@ -1,4 +1,5 @@
 export { formatRunPlanDetails } from '../native/engine.ts'
+export { resolveNativeCliPath } from '../native/binding.ts'
 export type {
   RunPlan,
   RunPlanBaseline,

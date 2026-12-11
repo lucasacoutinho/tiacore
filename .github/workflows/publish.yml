@@ -44,13 +44,21 @@ jobs:
           node-version: 26
           package-manager-cache: false
       - run: npm ci
-      - run: >-
-          npx napi build --platform --release --binary-only --target ${{ matrix.target }} --manifest-path crates/tiacore-napi/Cargo.toml --output-dir
-          dist/native
+      - name: Build the addon and standalone CLI
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          npm run build:native -- --target "$RUST_TARGET"
+          npm run build:cli -- --target "$RUST_TARGET"
+          cli=tiacore
+          if [[ "$RUNNER_OS" == Windows ]]; then cli=tiacore.exe; fi
+          mkdir -p native/bin
+          install -m 755 "target/$RUST_TARGET/release/$cli" "native/bin/$cli"
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.target }}
-          path: dist/native/*.node
+          path: native/
           if-no-files-found: error
 
   publish:
@@ -87,23 +95,20 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: native-*
-          path: dist/native
-          merge-multiple: true
+          path: ${{ runner.temp }}/artifacts
+      - name: Install the Linux x64 build for release checks
+        run: |
+          cp -R "$RUNNER_TEMP/artifacts/native-x86_64-unknown-linux-gnu" native
+          chmod +x native/bin/tiacore
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --exclude tiacore-ephyra
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run release:check
-      - name: Verify all native binaries survived the release build
-        run: |
-          for platform in linux-x64-gnu linux-arm64-gnu darwin-arm64 darwin-x64 win32-x64-msvc; do
-            binary="dist/native/index.$platform.node"
-            if [[ ! -s "$binary" ]]; then
-              echo "::error::Missing or empty native binary: $binary"
-              exit 1
-            fi
-          done
+      - run: npm run check:platform-packages
+      - name: Stage all six npm packages
+        run: node scripts/stage-platform-packages.ts --stage "$RUNNER_TEMP/release" --artifacts "$RUNNER_TEMP/artifacts"
       - name: Publish the checked commit
         run: |
           version=$(jq -er .version package.json)
@@ -111,18 +116,37 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match package version $version"
             exit 1
           fi
-          metadata=$(curl --fail --silent --show-error --retry 3 https://registry.npmjs.org/@lucasacoutinho%2ftiacore)
-          published=$(jq -r --arg v "$version" '.versions | has($v)' <<< "$metadata")
-          if [[ "$published" == false ]]; then
-            if [[ "$version" == *-* ]]; then
-              npm publish --tag next
-            else
-              npm publish
-            fi
-          elif ! jq -e --arg v "$version" --arg sha "$(git rev-parse HEAD)" '.versions[$v].gitHead == $sha' <<< "$metadata" >/dev/null; then
-            echo "::error::npm already has $version from another commit"
-            exit 1
-          fi
+          tag=latest
+          if [[ "$version" == *-* ]]; then tag=next; fi
+          sha=$(git rev-parse HEAD)
+          metadata="$RUNNER_TEMP/npm-version.json"
+          pending=()
+          for directory in "$RUNNER_TEMP/release/npm/"* "$RUNNER_TEMP/release/root"; do
+            name=$(jq -er .name "$directory/package.json")
+            status=$(curl --silent --show-error --retry 3 --max-time 30 \
+              --output "$metadata" --write-out '%{http_code}' \
+              "https://registry.npmjs.org/${name/\//%2f}/$version")
+            case "$status" in
+              404)
+                pending+=("$directory")
+                ;;
+              200)
+                if ! jq -e --arg sha "$sha" '.gitHead == $sha' "$metadata" >/dev/null; then
+                  echo "::error::npm already has $name@$version from another commit"
+                  exit 1
+                fi
+                echo "$name@$version is already published from $sha"
+                ;;
+              *)
+                echo "::error::npm registry returned HTTP $status for $name@$version"
+                exit 1
+                ;;
+            esac
+          done
+          for directory in "${pending[@]}"; do
+            npm pkg set "gitHead=$sha" --prefix "$directory"
+            npm publish "$directory" --ignore-scripts --tag "$tag"
+          done
 
   github-release:
     needs: publish

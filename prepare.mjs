@@ -12,14 +12,18 @@ const dependencyInstall =
   initCwd === undefined || resolve(initCwd) !== resolve(root)
 
 const requiredBuildFiles = [
-  'node_modules/@napi-rs/cli/package.json',
+  'node_modules/@napi-rs/cli/dist/cli.js',
   'node_modules/@types/node/package.json',
   'node_modules/esbuild/package.json',
   'node_modules/typescript/bin/tsc',
 ]
 
 function run(command, arguments_, cwd = root) {
-  const result = spawnSync(command, arguments_, { cwd, stdio: 'inherit' })
+  const result = spawnSync(command, arguments_, {
+    cwd,
+    shell: process.platform === 'win32' && command === 'npm',
+    stdio: 'inherit',
+  })
   if (result.error) throw result.error
   if (result.status !== 0) {
     throw new Error(
@@ -50,6 +54,7 @@ function buildIsolated() {
     run('npm', ['ci', '--include=dev', '--ignore-scripts'], workspace)
     run(process.execPath, ['build.mjs'], workspace)
     cpSync(join(workspace, 'dist'), join(root, 'dist'), { recursive: true })
+    cpSync(join(workspace, 'native'), join(root, 'native'), { recursive: true })
   } finally {
     rmSync(workspace, { force: true, recursive: true })
   }
@@ -61,4 +66,6 @@ if (dependencyInstall) {
   } else {
     buildIsolated()
   }
+  // npm applies the package's files list when it packs a Git dependency.
+  cpSync(join(root, 'native'), join(root, 'dist/native'), { recursive: true })
 }

@@ -102,7 +102,8 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "build:native": "napi build --platform --release --manifest-path crates/tiacore-napi/Cargo.toml --output-dir dist/native",
+    "build:native": "napi build --platform --release --binary-only --manifest-path crates/tiacore-napi/Cargo.toml --output-dir native",
+    "build:cli": "cargo build --release -p tiacore-cli",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "oxlint --deny-warnings --report-unused-disable-directives",
     "lint:fix": "oxlint --fix --deny-warnings --report-unused-disable-directives",
@@ -112,6 +113,7 @@
     "check": "npm run fmt:check && npm run lint && npm run typecheck && npm run test",
     "check:architecture": "archer check --reporter agent",
     "check:package": "npm run build && publint && attw --pack . --profile esm-only",
+    "check:platform-packages": "node scripts/stage-platform-packages.ts --smoke",
     "check:proofs": "cd proofs && lake build --wfail && lake exe tia-axioms && cd .. && node proofs/selection-vectors.ts check && node proofs/selection-vectors.ts fuzz-rust 20000",
     "check:vectors": "node scripts/protocol-vectors.ts check",
     "release:check": "npm run check && npm run check:architecture && npm run check:package && npm run check:perf && npm run check:proofs && npm run check:vectors && npm audit --omit=dev && npm pack --dry-run",
@@ -125,6 +127,7 @@
     "test:ephyra": "ephyra check -- -p tiacore-ephyra --features coverage && ephyra test -p tiacore-ephyra --features coverage",
     "test:tear:rust": "npx tear test crates/tiacore-tear-host --runs 100",
     "test:tear:ts": "npx tear test test/tear/runtime-lifecycle.tear.ts test/tear/artifact-lifecycle.tear.ts --runs 50",
+    "test:tear:pins": "node test/package/check-tear-pins.ts",
     "test:tear": "npm run test:tear:rust && npm run test:tear:ts"
   },
   "dependencies": {

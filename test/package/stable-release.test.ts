@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
 import { describe, expect, test } from 'vitest'
@@ -35,6 +35,7 @@ interface PackageManifest {
   main?: string
   module?: string
   name: string
+  optionalDependencies?: Record<string, string>
   peerDependencies: Record<string, string>
   sideEffects: boolean
   type: string
@@ -243,10 +244,71 @@ describe('stable release contract', () => {
     expect(packageJson.types).toBe('./dist/entries/index.d.ts')
   })
 
-  test('ships the native addon under dist/native', () => {
-    expect(readdirSync(join(root, 'dist/native'))).toEqual(
-      expect.arrayContaining([expect.stringMatching(/^index\.[\w-]+\.node$/u)]),
+  test('builds both host binaries outside the published root files', () => {
+    const { arch, platform } = process
+    const suffix =
+      platform === 'linux' ? '-gnu' : platform === 'win32' ? '-msvc' : ''
+    const addon = `native/index.${platform}-${arch}${suffix}.node`
+    const cli =
+      platform === 'win32' ? 'native/bin/tiacore.exe' : 'native/bin/tiacore'
+    for (const file of [addon, cli]) {
+      expect(statSync(join(root, file)).size, file).toBeGreaterThan(0)
+    }
+    expect(
+      readdirSync(join(root, 'dist'), {
+        recursive: true,
+        encoding: 'utf8',
+      }).filter((path) => path.endsWith('.node')),
+    ).toEqual([])
+    expect(existsSync(join(root, 'dist/native/bin'))).toBe(false)
+    const manifest = json<PackageManifest>('package.json')
+    expect(manifest.files).not.toContain('native')
+    expect(manifest.optionalDependencies).toBeUndefined()
+  })
+
+  test('describes every napi-rs target as a version-matched npm package', () => {
+    const platforms = [
+      ['x86_64-unknown-linux-gnu', 'linux-x64-gnu', 'linux', 'x64'],
+      ['aarch64-unknown-linux-gnu', 'linux-arm64-gnu', 'linux', 'arm64'],
+      ['aarch64-apple-darwin', 'darwin-arm64', 'darwin', 'arm64'],
+      ['x86_64-apple-darwin', 'darwin-x64', 'darwin', 'x64'],
+      ['x86_64-pc-windows-msvc', 'win32-x64-msvc', 'win32', 'x64'],
+    ]
+    expect(
+      json<{ targets: string[] }>(
+        'crates/tiacore-napi/napi.json',
+      ).targets.toSorted(),
+    ).toEqual(platforms.map(([target]) => target).toSorted())
+    expect(readdirSync(join(root, 'npm')).toSorted()).toEqual(
+      platforms.map(([, triple]) => triple).toSorted(),
     )
+    const manifest = json<PackageManifest>('package.json')
+    for (const [, triple, os, cpu] of platforms) {
+      const platform = json<PackageManifest & { libc?: string[] }>(
+        `npm/${triple}/package.json`,
+      )
+      const addon = `index.${triple}.node`
+      const cli = os === 'win32' ? 'bin/tiacore.exe' : 'bin/tiacore'
+      expect(platform, triple).toMatchObject({
+        name: `${manifest.name}-${triple}`,
+        version: VERSION,
+        license: manifest.license,
+        engines: manifest.engines,
+        os: [os],
+        cpu: [cpu],
+        main: addon,
+        files: ['NOTICE', addon, cli],
+        publishConfig: { access: 'public' },
+      })
+      expect(platform.libc, triple).toEqual(
+        os === 'linux' ? ['glibc'] : undefined,
+      )
+      expect(platform.exports, triple).toEqual({
+        '.': `./${addon}`,
+        './bin': `./${cli}`,
+        './package.json': './package.json',
+      })
+    }
   })
 
   test('is ESM only and runs on Node 22.12 or newer', () => {

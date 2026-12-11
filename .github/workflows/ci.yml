@@ -127,6 +127,7 @@ jobs:
           bun-version: 1.4.4
       - run: npm ci
       - run: npm run build
+      - run: npm run test:tear:pins
       - run: npm run test:tear
 
   build-native:
@@ -159,15 +160,60 @@ jobs:
           cache: npm
           node-version: 26
       - run: npm ci
-      # The loader expects napi's default index.<platform>.node names.
-      - run: >-
-          npx napi build --platform --release --binary-only --target ${{ matrix.target }} --manifest-path crates/tiacore-napi/Cargo.toml --output-dir
-          dist/native
+      - name: Build the addon and standalone CLI
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          npm run build:native -- --target "$RUST_TARGET"
+          npm run build:cli -- --target "$RUST_TARGET"
+          cli=tiacore
+          if [[ "$RUNNER_OS" == Windows ]]; then cli=tiacore.exe; fi
+          mkdir -p native/bin
+          install -m 755 "target/$RUST_TARGET/release/$cli" "native/bin/$cli"
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.target }}
-          path: dist/native/*.node
+          path: native/
           if-no-files-found: error
+
+  cross-platform-smoke:
+    name: Native smoke / ${{ matrix.target }}
+    needs: build-native
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+    env:
+      TIACORE_SKIP_NATIVE_BUILD: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          cache: npm
+          node-version: 26
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-${{ matrix.target }}
+          path: native
+      - run: npm ci
+      - run: npm run build
+      - name: Run the standalone CLI
+        shell: bash
+        run: |
+          cli=native/bin/tiacore
+          if [[ "$RUNNER_OS" == Windows ]]; then cli+=.exe; fi
+          chmod +x "$cli"
+          "$cli" --version
+          "$cli" doctor
+      - run: npx vitest run test/core/ test/wire/ test/cli/standalone-binary.test.ts test/runners/node-runner.test.ts
 
   # Formatting, lint, types, architecture and package contents do not depend
   # on the Node version, so they run once instead of on every test leg.
@@ -188,6 +234,9 @@ jobs:
       - run: npm run typecheck
       - run: npm run check:architecture
       - run: npm run check:package
+      - run: npm run check:platform-packages
+        env:
+          TIACORE_SKIP_NATIVE_BUILD: '1'
       - run: npm run check:vectors
 
   check:

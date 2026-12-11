@@ -7,21 +7,31 @@ values and Promises and expose TypeScript interfaces and types. Files below
 
 ## Native addon loading
 
-The native loader selects a binary by platform and architecture. Release
-tarballs include these files in `dist/native/`.
+The root tarball contains the JavaScript entry points and declarations. npm
+selects an optional platform package using the operating system, architecture,
+and, on Linux, C library. Each platform package exports its addon at `.` and its
+executable at `./bin`.
 
-| Platform               | Binary                       |
-| ---------------------- | ---------------------------- |
-| Linux x64 with glibc   | `index.linux-x64-gnu.node`   |
-| Linux arm64 with glibc | `index.linux-arm64-gnu.node` |
-| macOS arm64            | `index.darwin-arm64.node`    |
-| macOS x64              | `index.darwin-x64.node`      |
-| Windows x64 with MSVC  | `index.win32-x64-msvc.node`  |
+| Platform               | npm platform package                      |
+| ---------------------- | ----------------------------------------- |
+| Linux x64 with glibc   | `@lucasacoutinho/tiacore-linux-x64-gnu`   |
+| Linux arm64 with glibc | `@lucasacoutinho/tiacore-linux-arm64-gnu` |
+| macOS arm64            | `@lucasacoutinho/tiacore-darwin-arm64`    |
+| macOS x64              | `@lucasacoutinho/tiacore-darwin-x64`      |
+| Windows x64            | `@lucasacoutinho/tiacore-win32-x64-msvc`  |
 
 A nonempty `TIACORE_NATIVE_BINDING` takes precedence over platform lookup. Its
 value is a path to a compatible `.node` binary. The loader resolves a relative
 path against the process's working directory and caches the first successful
 load.
+
+### Standalone CLI
+
+The standalone Rust CLI can run `doctor` and `protocol plan` without Node.js.
+Its path within the platform package is `bin/tiacore`, or `bin/tiacore.exe` on
+Windows. Local builds place the executable at that path under `native/`.
+`npx tiacore` uses the root package's Node.js entry point. The
+`@lucasacoutinho/tiacore/core` entry point exports `resolveNativeCliPath()`.
 
 ## `@lucasacoutinho/tiacore`
 
@@ -91,6 +101,12 @@ Exports `TiaCore`, `TiaCoreOptions`, and `TiaObservation` for authors building a
 runner adapter. Callers prepare a run plan, execute the selected work, and
 commit normalized observations. They must preserve whole-file fallback and
 failed-test rerun semantics.
+
+`resolveNativeCliPath(): string` returns the absolute path to the standalone
+Rust CLI. A nonempty `TIACORE_NATIVE_CLI` takes precedence. Relative overrides
+resolve from the process's working directory. Without an override, the resolver
+checks the local build and the Git dependency build, then resolves the matching
+platform package's `./bin` export. It throws if no binary can be resolved.
 
 `RunPlan`, `RunPlanBaseline`, and `RunPlanDecision` describe the runtime
 selection receipt. Baseline data distinguishes a local graph from a restored

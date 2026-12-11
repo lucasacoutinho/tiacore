@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import {
   chmodSync,
+  copyFileSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -11,6 +12,17 @@ import { builtinModules } from 'node:module'
 import { join } from 'node:path'
 
 import { build } from 'esbuild'
+
+function run(command, args, options = { stdio: 'inherit' }) {
+  const result = spawnSync(command, args, options)
+  if (result.error) throw result.error
+  if (result.status !== 0) {
+    throw new Error(
+      `${command} ${args.join(' ')} failed: ${result.stderr ?? result.status}`,
+    )
+  }
+  return result.stdout
+}
 
 const manifest = JSON.parse(readFileSync('package.json', 'utf8'))
 const entries = {
@@ -34,57 +46,38 @@ const helperEntries = Object.fromEntries(
 )
 
 if (process.env.TIACORE_SKIP_NATIVE_BUILD !== '1') {
-  const native = spawnSync(
-    'npx',
-    [
-      'napi',
-      'build',
-      '--platform',
-      '--binary-only',
-      ...(process.env.TIACORE_NATIVE_PROFILE === 'debug' ? [] : ['--release']),
-      '--manifest-path',
-      'crates/tiacore-napi/Cargo.toml',
-      '--output-dir',
-      'dist/native',
-    ],
-    { stdio: 'inherit' },
+  run(process.execPath, [
+    'node_modules/@napi-rs/cli/dist/cli.js',
+    'build',
+    '--platform',
+    '--binary-only',
+    ...(process.env.TIACORE_NATIVE_PROFILE === 'debug' ? [] : ['--release']),
+    '--manifest-path',
+    'crates/tiacore-napi/Cargo.toml',
+    '--output-dir',
+    'native',
+  ])
+  run('cargo', ['build', '--release', '-p', 'tiacore-cli'])
+  const { target_directory: target } = JSON.parse(
+    run('cargo', ['metadata', '--no-deps', '--format-version', '1'], {
+      encoding: 'utf8',
+    }),
   )
-  if (native.error) throw native.error
-  if (native.status !== 0) process.exit(native.status ?? 1)
-  for (const generated of ['index.js', 'index.d.ts']) {
-    rmSync(join('dist/native', generated), { force: true })
-  }
+  const cli = process.platform === 'win32' ? 'tiacore.exe' : 'tiacore'
+  mkdirSync('native/bin', { recursive: true })
+  copyFileSync(join(target, 'release', cli), join('native/bin', cli))
+  chmodSync(join('native/bin', cli), 0o755)
 }
 
-for (const entry of [
-  'assurance',
-  'cli',
-  'core',
-  'engine',
-  'entries',
-  'evidence',
-  'host',
-  'probe',
-  'runners',
-  'wire',
-]) {
-  rmSync(join('dist', entry), { force: true, recursive: true })
-}
-mkdirSync('dist/native', { recursive: true })
-for (const entry of readdirSync('dist/native')) {
-  if (entry.endsWith('.d.ts') && entry !== 'index.d.ts') {
-    rmSync(join('dist/native', entry))
-  }
-}
+rmSync('dist', { force: true, recursive: true })
 mkdirSync('.build', { recursive: true })
 
 // The local compiler, so a Git-dependency build does not depend on PATH.
-const declarations = spawnSync(
-  process.execPath,
-  ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.build.json'],
-  { stdio: 'inherit' },
-)
-if (declarations.status !== 0) process.exit(declarations.status ?? 1)
+run(process.execPath, [
+  'node_modules/typescript/bin/tsc',
+  '-p',
+  'tsconfig.build.json',
+])
 
 const result = await build({
   bundle: true,
