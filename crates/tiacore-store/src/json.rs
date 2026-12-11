@@ -1,6 +1,9 @@
 //! JSON.stringify preserves insertion order except for array-index properties.
 
-use serde_json::{Map, Value};
+use std::io::{self, Write};
+
+use serde::{Serialize, Serializer};
+use serde_json::{ser::Formatter, Map, Value};
 use tiacore_core::canonical::cmp_utf16;
 
 pub(crate) fn sort_keys(object: &mut Map<String, Value>) {
@@ -27,11 +30,66 @@ fn same_value(left: &Value, right: &Value) -> bool {
     }
 }
 
-fn array_index(key: &str) -> Option<u32> {
+pub(crate) fn array_index(key: &str) -> Option<u32> {
     if key.len() > 1 && key.starts_with('0') || !key.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     key.parse().ok().filter(|&index| index < u32::MAX)
+}
+
+pub(crate) fn serialize_properties<'a, V: Serialize, S: Serializer>(
+    entries: impl Iterator<Item = (&'a str, V)> + Clone,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let index = |key| array_index(key).unwrap_or(u32::MAX);
+    if entries.clone().map(|(key, _)| index(key)).is_sorted() {
+        return serializer.collect_map(entries);
+    }
+    let mut sorted: Vec<_> = entries
+        .enumerate()
+        .map(|(position, (key, value))| ((index(key), position), (key, value)))
+        .collect();
+    sorted.sort_unstable_by_key(|(order, _)| *order);
+    serializer.collect_map(sorted.into_iter().map(|(_, entry)| entry))
+}
+
+pub(crate) struct JsValue<'a>(pub &'a Value);
+
+impl Serialize for JsValue<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            Value::Object(fields) => serialize_properties(
+                fields
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), Self(value))),
+                serializer,
+            ),
+            Value::Array(items) => serializer.collect_seq(items.iter().map(Self)),
+            value => value.serialize(serializer),
+        }
+    }
+}
+
+pub(crate) struct JsNumbers;
+
+impl Formatter for JsNumbers {
+    fn write_f64<W: Write + ?Sized>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
+        writer.write_all(ryu_js::Buffer::new().format_finite(value).as_bytes())
+    }
+
+    fn write_i64<W: Write + ?Sized>(&mut self, writer: &mut W, value: i64) -> io::Result<()> {
+        if value.unsigned_abs() <= (1 << 53) {
+            return serde_json::ser::CompactFormatter.write_i64(writer, value);
+        }
+        self.write_f64(writer, value as f64)
+    }
+
+    fn write_u64<W: Write + ?Sized>(&mut self, writer: &mut W, value: u64) -> io::Result<()> {
+        if value <= (1 << 53) {
+            return serde_json::ser::CompactFormatter.write_u64(writer, value);
+        }
+        self.write_f64(writer, value as f64)
+    }
 }
 
 pub(crate) fn stringify(value: &Value, pretty: bool) -> Vec<u8> {

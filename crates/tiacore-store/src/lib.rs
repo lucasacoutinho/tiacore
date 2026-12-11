@@ -13,6 +13,9 @@ pub mod state_files;
 pub mod update;
 
 mod json;
+mod parallel;
+mod segment_read;
+mod segment_write;
 
 pub use file_store::FileGraphStore;
 pub use memory_store::MemoryGraphStore;

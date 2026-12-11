@@ -15,7 +15,7 @@ use crate::{
 use chrono::{DateTime, SecondsFormat, Utc};
 use napi::{Env, Result, Unknown};
 use napi_derive::napi;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tiacore_core::canonical::{dedup_sorted_utf16, sort_utf16};
 use tiacore_engine::{
@@ -793,6 +793,36 @@ impl NativeTiaCore {
     #[napi(getter)]
     pub fn plan_json(&self) -> Result<String> {
         encode_json(self.core()?.plan().map_err(native_error)?)
+    }
+
+    #[napi(getter)]
+    pub fn plan_header_json(&self) -> Result<String> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PlanHeader<'a> {
+            #[serde(flatten)]
+            event: &'a TiaReplayRunEvent,
+            has_graph: bool,
+            graph_coverage_complete: bool,
+        }
+
+        let core = self.core()?;
+        let plan = core.plan().map_err(native_error)?;
+        encode_json(PlanHeader {
+            event: &plan.event,
+            has_graph: plan.graph.is_some(),
+            graph_coverage_complete: plan
+                .graph
+                .as_ref()
+                .is_some_and(|graph| graph.coverage_complete),
+        })
+    }
+
+    #[napi(getter)]
+    pub fn plan_graph_json(&self) -> Result<Option<String>> {
+        let core = self.core()?;
+        let plan = core.plan().map_err(native_error)?;
+        plan.graph.as_ref().map(encode_json).transpose()
     }
 
     #[napi]

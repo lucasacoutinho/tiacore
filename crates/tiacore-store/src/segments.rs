@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use tiacore_core::canonical::cmp_utf16;
@@ -11,9 +11,11 @@ use tiacore_wire::runtime_graph::{parse_runtime_graph, TiaRuntimeGraph, RECORD_F
 use tiacore_wire::TiaError;
 
 use crate::{
-    coverage::{referenced_coverage_maps, same_template},
+    coverage::referenced_coverage_maps,
     io_error,
-    json::{sort_keys, stringify},
+    json::{array_index, sort_keys, stringify, JsNumbers},
+    parallel,
+    segment_write::SegmentRecord,
 };
 
 pub const TIA_RUNTIME_STORE_VERSION: u8 = 4;
@@ -175,10 +177,7 @@ pub fn parse_segment(
     reference: &SegmentReference,
 ) -> Option<Records> {
     let source = source.as_ref();
-    if source.len() != reference.bytes
-        || source.len() > MAX_SEGMENT_BYTES
-        || sha256_hex(source) != reference.sha256
-    {
+    if !matches_reference(source, reference) {
         return None;
     }
     let mut value: Value = serde_json::from_slice(source).ok()?;
@@ -198,6 +197,12 @@ pub fn parse_segment(
             .keys()
             .all(|key| bucket_for(key) == reference.bucket))
     .then_some(records)
+}
+
+pub(crate) fn matches_reference(source: &[u8], reference: &SegmentReference) -> bool {
+    source.len() == reference.bytes
+        && source.len() <= MAX_SEGMENT_BYTES
+        && sha256_hex(source) == reference.sha256
 }
 
 pub fn assemble_graph(
@@ -257,25 +262,44 @@ fn buckets<'a, T: 'a>(records: impl Iterator<Item = Entry<'a, T>>) -> Buckets<'a
     buckets
 }
 
-fn serialize_segment<T: Serialize>(
+struct Entries<'a, T>(&'a [Entry<'a, T>]);
+
+impl<T: SegmentRecord> Serialize for Entries<'_, T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(key, value)| (*key, value.stored())))
+    }
+}
+
+fn serialize_segment<T: SegmentRecord>(
     domain: &'static str,
     bucket: usize,
     mut entries: Vec<Entry<'_, T>>,
 ) -> Result<SerializedSegment, TiaError> {
-    entries.sort_unstable_by(|(left, _), (right, _)| cmp_utf16(left, right));
-    let count = entries.len();
-    let records: Records = entries
-        .into_iter()
-        .map(|(key, value)| Ok((key.clone(), serde_json::to_value(value)?)))
-        .collect::<Result<_, serde_json::Error>>()
-        .map_err(io_error)?;
-    let value = Value::Object(Records::from_iter([
-        ("bucket".into(), json!(bucket)),
-        ("domain".into(), json!(domain)),
-        ("records".into(), Value::Object(records)),
-        ("version".into(), json!(TIA_RUNTIME_STORE_VERSION)),
-    ]));
-    let mut body = stringify(&value, false);
+    #[derive(Serialize)]
+    struct Segment<T> {
+        bucket: usize,
+        domain: &'static str,
+        records: T,
+        version: u8,
+    }
+
+    entries.sort_unstable_by(|(left, _), (right, _)| {
+        let index = |key| array_index(key).unwrap_or(u32::MAX);
+        index(left)
+            .cmp(&index(right))
+            .then_with(|| cmp_utf16(left, right))
+    });
+    let mut body = Vec::new();
+    Segment {
+        bucket,
+        domain,
+        records: Entries(&entries),
+        version: TIA_RUNTIME_STORE_VERSION,
+    }
+    .serialize(&mut serde_json::Serializer::with_formatter(
+        &mut body, JsNumbers,
+    ))
+    .map_err(io_error)?;
     body.push(b'\n');
     if body.len() > MAX_SEGMENT_BYTES {
         return Err(io_error(format!(
@@ -285,7 +309,7 @@ fn serialize_segment<T: Serialize>(
     let reference = SegmentReference {
         bucket,
         bytes: body.len(),
-        entries: count,
+        entries: entries.len(),
         sha256: sha256_hex(&body),
     };
     Ok(SerializedSegment {
@@ -295,54 +319,82 @@ fn serialize_segment<T: Serialize>(
     })
 }
 
-struct BucketWriter<Keep, Store> {
-    keep: Keep,
-    store: Store,
+enum BucketContents {
+    Reused(SegmentReference),
+    Serialized(SerializedSegment),
 }
 
-impl<Keep, Store> BucketWriter<Keep, Store>
-where
-    Keep: FnMut(&SegmentReference) -> bool,
-    Store: FnMut(SerializedSegment) -> Result<(), TiaError>,
-{
-    fn write_domain<'a, T: PartialEq + Serialize + 'a>(
-        &mut self,
-        domain: &'static str,
-        records: impl Iterator<Item = Entry<'a, T>>,
-        previous: impl Iterator<Item = Entry<'a, T>>,
-        known: Option<&[SegmentReference]>,
-    ) -> Result<Vec<SegmentReference>, TiaError> {
-        let before = buckets(previous);
-        let mut output = Vec::new();
-        for (bucket, entries) in buckets(records).into_iter().enumerate() {
-            if entries.is_empty() {
-                continue;
+type KeepObject<'a> = dyn Fn(&SegmentReference) -> bool + 'a;
+type PrepareBucket<'a> =
+    Box<dyn FnOnce(&KeepObject<'_>) -> Result<BucketContents, TiaError> + Send + 'a>;
+
+struct BucketWrite<'a> {
+    domain_index: usize,
+    prepare: PrepareBucket<'a>,
+}
+
+impl BucketWrite<'_> {
+    fn run(
+        self,
+        keep: &KeepObject<'_>,
+        store: impl FnOnce(SerializedSegment) -> Result<(), TiaError>,
+    ) -> Result<(usize, SegmentReference), TiaError> {
+        let reference = match (self.prepare)(keep)? {
+            BucketContents::Reused(reference) => reference,
+            BucketContents::Serialized(segment) => {
+                let reference = segment.reference.clone();
+                store(segment)?;
+                reference
             }
-            if entries == before[bucket]
-                && let Some(reference) = known.and_then(|refs| {
-                    refs.iter()
-                        .find(|r| r.bucket == bucket && r.entries == entries.len())
-                })
-                && (self.keep)(reference)
-            {
-                output.push(reference.clone());
-                continue;
-            }
-            let serialized = serialize_segment(domain, bucket, entries)?;
-            output.push(serialized.reference.clone());
-            (self.store)(serialized)?;
-        }
-        Ok(output)
+        };
+        Ok((self.domain_index, reference))
     }
 }
 
-pub(crate) fn write_segments(
-    graph: &TiaRuntimeGraph,
-    known: Option<StoredSegments<'_>>,
-    keep: impl FnMut(&SegmentReference) -> bool,
-    store: impl FnMut(SerializedSegment) -> Result<(), TiaError>,
-) -> Result<RuntimeStateManifest, TiaError> {
-    let mut writer = BucketWriter { keep, store };
+fn plan_domain<'a, T: SegmentRecord + Sync + 'a>(
+    writes: &mut Vec<BucketWrite<'a>>,
+    domain_index: usize,
+    records: impl Iterator<Item = Entry<'a, T>>,
+    previous: impl Iterator<Item = Entry<'a, T>>,
+    known: Option<&'a [SegmentReference]>,
+) {
+    let domain = SEGMENT_DOMAINS[domain_index];
+    for (bucket, (entries, previous)) in buckets(records)
+        .into_iter()
+        .zip(buckets(previous))
+        .enumerate()
+    {
+        if entries.is_empty() {
+            continue;
+        }
+        let reference = known.and_then(|refs| {
+            refs.iter()
+                .find(|r| r.bucket == bucket && r.entries == entries.len())
+        });
+        writes.push(BucketWrite {
+            domain_index,
+            prepare: Box::new(move |keep| {
+                if let Some(reference) = reference
+                    && entries.len() == previous.len()
+                    && entries
+                        .iter()
+                        .zip(previous)
+                        .all(|((key, value), (old_key, old))| *key == old_key && value.same(old))
+                    && keep(reference)
+                {
+                    return Ok(BucketContents::Reused(reference.clone()));
+                }
+                serialize_segment(domain, bucket, entries).map(BucketContents::Serialized)
+            }),
+        });
+    }
+}
+
+fn plan_segments<'a>(
+    graph: &'a TiaRuntimeGraph,
+    known: Option<StoredSegments<'a>>,
+) -> Vec<BucketWrite<'a>> {
+    let mut writes = Vec::new();
     let base = known.as_ref().map(|held| held.graph);
     let stored = |domain| {
         known
@@ -350,50 +402,58 @@ pub(crate) fn write_segments(
             .and_then(|held| held.manifest.references(domain))
     };
     macro_rules! write_domain {
-        ($index:literal, $table:ident) => {{
-            let domain = SEGMENT_DOMAINS[$index];
-            writer.write_domain(
-                domain,
+        ($index:literal, $table:ident) => {
+            plan_domain(
+                &mut writes,
+                $index,
                 graph.$table.iter(),
                 base.into_iter().flat_map(|g| &g.$table),
-                stored(domain),
-            )?
-        }};
+                stored(SEGMENT_DOMAINS[$index]),
+            );
+        };
     }
 
     let coverage = referenced_coverage_maps(graph);
     let previous_coverage = base.map(referenced_coverage_maps).unwrap_or_default();
-    let references = [
-        write_domain!(0, collection_coverage),
-        write_domain!(1, collection_files),
-        writer.write_domain(
-            "coverageMaps",
-            graph
-                .coverage_maps
-                .iter()
-                .filter(|(key, _)| coverage.contains(key.as_str())),
-            base.into_iter()
-                .flat_map(|g| &g.coverage_maps)
-                .filter(|(key, template)| {
-                    previous_coverage.contains(key.as_str())
-                        && graph
-                            .coverage_maps
-                            .get(*key)
-                            .is_some_and(|next| same_template(template, next))
-                }),
-            stored("coverageMaps"),
-        )?,
-        write_domain!(3, edges),
-        write_domain!(4, results),
-        write_domain!(5, test_coverage),
-        write_domain!(6, test_edges),
-        writer.write_domain(
-            "workingTree",
-            graph.baseline.working_tree.iter(),
-            base.into_iter().flat_map(|g| &g.baseline.working_tree),
-            stored("workingTree"),
-        )?,
-    ];
+    write_domain!(0, collection_coverage);
+    write_domain!(1, collection_files);
+    plan_domain(
+        &mut writes,
+        2,
+        graph
+            .coverage_maps
+            .iter()
+            .filter(|(key, _)| coverage.contains(key.as_str())),
+        base.into_iter()
+            .flat_map(|g| &g.coverage_maps)
+            .filter(|(key, _)| previous_coverage.contains(key.as_str())),
+        stored("coverageMaps"),
+    );
+    write_domain!(3, edges);
+    write_domain!(4, results);
+    write_domain!(5, test_coverage);
+    write_domain!(6, test_edges);
+    plan_domain(
+        &mut writes,
+        7,
+        graph.baseline.working_tree.iter(),
+        base.into_iter().flat_map(|g| &g.baseline.working_tree),
+        stored("workingTree"),
+    );
+    writes
+}
+
+fn write_manifest(
+    graph: &TiaRuntimeGraph,
+    written: Vec<(usize, SegmentReference)>,
+) -> RuntimeStateManifest {
+    let mut references: [Vec<_>; SEGMENT_DOMAINS.len()] = Default::default();
+    for (domain, reference) in written {
+        references[domain].push(reference);
+    }
+    for domain in &mut references {
+        domain.sort_unstable_by_key(|reference| reference.bucket);
+    }
     let segments = Value::Object(
         SEGMENT_DOMAINS
             .into_iter()
@@ -402,24 +462,44 @@ pub(crate) fn write_segments(
             .collect(),
     );
     let metadata = metadata(graph);
-    Ok(RuntimeStateManifest {
+    RuntimeStateManifest {
         generation: generation_of(&metadata, &segments),
         metadata,
         segments,
         references,
-    })
+    }
+}
+
+pub(crate) fn write_segments(
+    graph: &TiaRuntimeGraph,
+    known: Option<StoredSegments<'_>>,
+    keep: impl Fn(&SegmentReference) -> bool + Sync,
+    store: impl Fn(SerializedSegment) -> Result<(), TiaError> + Sync,
+) -> Result<RuntimeStateManifest, TiaError> {
+    let jobs = plan_segments(graph, known);
+    let run = |job: BucketWrite<'_>| job.run(&keep, &store);
+    let written = if jobs.len() >= TIA_RUNTIME_STORE_BUCKETS {
+        parallel::try_map(jobs, run)?
+    } else {
+        jobs.into_iter().map(run).collect::<Result<Vec<_>, _>>()?
+    };
+    Ok(write_manifest(graph, written))
 }
 
 /// Emits one bucket at a time and returns its manifest after the last bucket.
 pub fn serialize_graph(
     graph: &TiaRuntimeGraph,
-    emit: impl FnMut(SerializedSegment) -> Result<(), TiaError>,
+    mut emit: impl FnMut(SerializedSegment) -> Result<(), TiaError>,
 ) -> Result<RuntimeStateManifest, TiaError> {
-    write_segments(graph, None, |_| false, emit)
+    let written = plan_segments(graph, None)
+        .into_iter()
+        .map(|job| job.run(&|_| false, &mut emit))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(write_manifest(graph, written))
 }
 
 pub fn graph_generation(graph: &TiaRuntimeGraph) -> Result<String, TiaError> {
-    Ok(serialize_graph(graph, |_| Ok(()))?.generation)
+    Ok(write_segments(graph, None, |_| false, |_| Ok(()))?.generation)
 }
 
 pub fn manifest_body(manifest: &RuntimeStateManifest) -> Result<Vec<u8>, TiaError> {
@@ -453,7 +533,43 @@ pub fn referenced_objects(manifest: &RuntimeStateManifest) -> HashSet<&str> {
 mod tests {
     use super::*;
     use crate::coverage::empty_graph;
+    use std::sync::Mutex;
     use tiacore_wire::runtime_graph::{CoverageHits, CoverageTemplate};
+
+    #[test]
+    fn typed_writer_uses_javascript_number_and_property_order() {
+        let entries = [
+            ("10".to_owned(), vec!["first".to_owned()]),
+            ("2".to_owned(), vec!["second".to_owned()]),
+            ("\u{e000}".to_owned(), vec!["last".to_owned()]),
+            ("😀".to_owned(), vec!["before last".to_owned()]),
+        ];
+        let object = serialize_segment(
+            "edges",
+            0,
+            entries.iter().map(|(key, value)| (key, value)).collect(),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(object.body).unwrap(),
+            "{\"bucket\":0,\"domain\":\"edges\",\"records\":{\"2\":[\"second\"],\"10\":[\"first\"],\"😀\":[\"before last\"],\"\u{e000}\":[\"last\"]},\"version\":4}\n"
+        );
+
+        let template: CoverageTemplate = serde_json::from_value(json!({
+            "b": {}, "branchMap": {}, "f": {}, "fnMap": {},
+            "s": {"2": 0, "10": 1},
+            "statementMap": {"0": {"10": 1.0, "2": -0.0, "extra": 9007199254740993_u64}}
+        }))
+        .unwrap();
+        let name = "m".to_owned();
+        let object = serialize_segment("coverageMaps", 0, vec![(&name, &template)]).unwrap();
+        let mut expected = stringify(
+            &json!({"bucket": 0, "domain": "coverageMaps", "records": {"m": template}, "version": 4}),
+            false,
+        );
+        expected.push(b'\n');
+        assert_eq!(object.body, expected);
+    }
 
     #[test]
     fn incremental_writer_skips_intact_buckets_and_serializes_missing_ones() {
@@ -468,7 +584,7 @@ mod tests {
             updated_at: "next".into(),
             ..base.clone()
         };
-        let mut serialized = Vec::new();
+        let serialized = Mutex::new(Vec::new());
         let written = write_segments(
             &next,
             Some(StoredSegments {
@@ -477,12 +593,12 @@ mod tests {
             }),
             |reference| reference == intact,
             |segment| {
-                serialized.push(segment.domain);
+                serialized.lock().unwrap().push(segment.domain);
                 Ok(())
             },
         )
         .unwrap();
-        assert_eq!(serialized, ["workingTree"]);
+        assert_eq!(serialized.into_inner().unwrap(), ["workingTree"]);
         assert_eq!(
             written.references("edges").unwrap(),
             std::slice::from_ref(intact)
@@ -510,7 +626,7 @@ mod tests {
         template.statement_map["0"] = json!({ "last": 2, "first": 1 });
         let mut next = base.clone();
         next.coverage_maps.insert("m".into(), template);
-        let mut serialized = Vec::new();
+        let serialized = Mutex::new(Vec::new());
         let written = write_segments(
             &next,
             Some(StoredSegments {
@@ -519,12 +635,12 @@ mod tests {
             }),
             |_| true,
             |segment| {
-                serialized.push(segment.domain);
+                serialized.lock().unwrap().push(segment.domain);
                 Ok(())
             },
         )
         .unwrap();
-        assert_eq!(serialized, ["coverageMaps"]);
+        assert_eq!(serialized.into_inner().unwrap(), ["coverageMaps"]);
         assert_ne!(
             written.references("coverageMaps"),
             manifest.references("coverageMaps")

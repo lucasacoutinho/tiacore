@@ -93,6 +93,11 @@ interface RunOptions extends TiaCoreOptions {
   verificationRunner?: string
 }
 
+type PlanHeader = Omit<RunPlan, 'graph'> & {
+  hasGraph: boolean
+  graphCoverageComplete: boolean
+}
+
 export class CoreRun {
   readonly cacheDir: string
   readonly options: TiaCoreEngineOptions
@@ -103,6 +108,9 @@ export class CoreRun {
   private readonly coverage: boolean
   private readonly testFiles: readonly string[]
   private prepared: RunPlan | undefined
+  private preparing: Promise<RunPlan> | undefined
+  private finishPlanGraph: (() => void) | undefined
+  private graphCoverageComplete = false
 
   constructor(options: RunOptions, env: NodeJS.ProcessEnv = process.env) {
     const {
@@ -172,10 +180,34 @@ export class CoreRun {
   }
 
   get plan(): RunPlan {
-    return (
-      this.prepared ??
-      (JSON.parse(fromNative(() => this.native.planJson)) as RunPlan)
-    )
+    return (this.prepared ??= this.readPlan())
+  }
+
+  private readPlan(): RunPlan {
+    const { hasGraph, graphCoverageComplete, ...header } = JSON.parse(
+      fromNative(() => this.native.planHeaderJson),
+    ) as PlanHeader
+    this.graphCoverageComplete = graphCoverageComplete
+
+    const plan = header as RunPlan
+    let graph: TiaRuntimeGraph | null | undefined = hasGraph ? undefined : null
+    const loadGraph = () => {
+      if (graph === undefined) {
+        const json = fromNative(() => this.native.planGraphJson)
+        graph = json === null ? null : (JSON.parse(json) as TiaRuntimeGraph)
+      }
+      return graph
+    }
+    Object.defineProperty(plan, 'graph', {
+      configurable: true,
+      enumerable: true,
+      get: loadGraph,
+      set: (value: TiaRuntimeGraph | null) => {
+        graph = value
+      },
+    })
+    if (hasGraph) this.finishPlanGraph = loadGraph
+    return plan
   }
 
   get partition() {
@@ -183,6 +215,29 @@ export class CoreRun {
   }
 
   async prepare(notify = true): Promise<RunPlan> {
+    const prepare = () => this.prepareNative()
+    const pending = this.preparing?.then(prepare, prepare) ?? prepare()
+    this.preparing = pending
+    let plan: RunPlan
+    try {
+      plan = await pending
+    } finally {
+      if (this.preparing === pending) this.preparing = undefined
+    }
+    if (notify)
+      await notifyRunStart(
+        this.options.replayAdapters,
+        plan,
+        this.replayedResults(),
+        console.warn,
+      )
+    return plan
+  }
+
+  private async prepareNative(): Promise<RunPlan> {
+    // A previously returned plan still refers to the graph from its own run.
+    this.finishPlanGraph?.()
+    this.finishPlanGraph = undefined
     const artifacts = this.options.artifacts
     const providers = artifacts.some((source) => 'load' in source)
     await fromNativeAsync(() =>
@@ -202,17 +257,7 @@ export class CoreRun {
           : undefined,
       ),
     )
-    const plan = (this.prepared = JSON.parse(
-      fromNative(() => this.native.planJson),
-    ) as RunPlan)
-    if (notify)
-      await notifyRunStart(
-        this.options.replayAdapters,
-        plan,
-        this.replayedResults(),
-        console.warn,
-      )
-    return plan
+    return (this.prepared = this.readPlan())
   }
 
   async commitOutcome(
@@ -269,8 +314,7 @@ export class CoreRun {
         ),
         coverageComplete:
           this.coverage &&
-          (this.plan.mode === 'record' ||
-            (this.plan.graph?.coverageComplete ?? false)),
+          (this.plan.mode === 'record' || this.graphCoverageComplete),
         success,
       })
     }

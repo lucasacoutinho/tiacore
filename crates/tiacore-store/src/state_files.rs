@@ -13,11 +13,12 @@ use tiacore_wire::{
 use uuid::Uuid;
 
 use crate::{
-    path_error,
+    parallel, path_error,
+    segment_read::{self, Bucket},
     segments::{
-        assemble_graph, is_sha256, manifest_body, parse_manifest, parse_segment,
-        referenced_objects, write_segments, RuntimeStateManifest, SegmentRecords, SegmentReference,
-        StoredSegments, MAX_MANIFEST_BYTES, MAX_SEGMENT_BYTES,
+        is_sha256, manifest_body, parse_manifest, referenced_objects, write_segments,
+        RuntimeStateManifest, SegmentReference, StoredSegments, MAX_MANIFEST_BYTES,
+        MAX_SEGMENT_BYTES,
     },
 };
 
@@ -75,6 +76,9 @@ fn read_opened_file(
     }
     let mut bytes = vec![0; size];
     file.read_exact(&mut bytes).ok()?;
+    if file.read(&mut [0]).ok()? != 0 {
+        return None;
+    }
     Some((file, bytes))
 }
 
@@ -90,35 +94,61 @@ pub fn read_generation(cache_dir: impl AsRef<Path>) -> Option<String> {
 pub(crate) struct Snapshot {
     pub graph: TiaRuntimeGraph,
     pub manifest: RuntimeStateManifest,
+    pub objects: Vec<VerifiedObject>,
 }
 
-impl Snapshot {
-    pub fn stored_graph(&self) -> StoredGraph {
-        StoredGraph {
-            graph: Some(self.graph.clone()),
-            digest: Some(self.manifest.generation().to_owned()),
-        }
-    }
+pub(crate) struct VerifiedObject {
+    domain: &'static str,
+    reference: SegmentReference,
+    bytes: Vec<u8>,
 }
 
-pub(crate) fn read_snapshot(cache_dir: &Path) -> Option<Snapshot> {
+pub(crate) fn replay_snapshot(
+    manifest: &RuntimeStateManifest,
+    objects: &[VerifiedObject],
+) -> Option<TiaRuntimeGraph> {
+    let header = segment_read::read_header(manifest)?;
+    let buckets = parallel::try_map(objects.iter().collect(), |object: &VerifiedObject| {
+        Bucket::read(&object.bytes, object.domain, &object.reference).ok_or(())
+    })
+    .ok()?;
+    segment_read::assemble(header, buckets)
+}
+
+pub(crate) fn read_snapshot(cache_dir: &Path, retain_objects: bool) -> Option<Snapshot> {
     let manifest = read_manifest(cache_dir)?;
+    let header = segment_read::read_header(&manifest)?;
     let dir = objects_path(cache_dir);
-    let mut records: SegmentRecords = std::array::from_fn(|_| Vec::new());
-    for ((domain, references), output) in manifest.domains().zip(&mut records) {
-        for reference in references {
-            let path = object_path(&dir, &reference.sha256);
-            let (_, bytes) = bounded_file(&path, MAX_SEGMENT_BYTES, Some(reference.bytes))?;
-            output.push(parse_segment(bytes, domain, reference)?);
-        }
-    }
-    let graph = assemble_graph(&manifest, records)?;
-    Some(Snapshot { graph, manifest })
+    let refs = manifest
+        .domains()
+        .flat_map(|(domain, refs)| refs.iter().map(move |reference| (domain, reference)))
+        .collect();
+    let read = parallel::try_map(refs, |(domain, reference)| {
+        let path = object_path(&dir, &reference.sha256);
+        let (_, bytes) = bounded_file(&path, MAX_SEGMENT_BYTES, Some(reference.bytes)).ok_or(())?;
+        let bucket = Bucket::read(&bytes, domain, reference).ok_or(())?;
+        let object = retain_objects.then(|| VerifiedObject {
+            domain,
+            reference: reference.clone(),
+            bytes,
+        });
+        Ok::<_, ()>((bucket, object))
+    })
+    .ok()?;
+    let (buckets, objects): (Vec<_>, Vec<_>) = read.into_iter().unzip();
+    let graph = segment_read::assemble(header, buckets)?;
+    Some(Snapshot {
+        graph,
+        manifest,
+        objects: objects.into_iter().flatten().collect(),
+    })
 }
 
 pub fn read(cache_dir: impl AsRef<Path>) -> StoredGraph {
-    match read_snapshot(cache_dir.as_ref()) {
-        Some(Snapshot { graph, manifest }) => StoredGraph {
+    match read_snapshot(cache_dir.as_ref(), false) {
+        Some(Snapshot {
+            graph, manifest, ..
+        }) => StoredGraph {
             graph: Some(graph),
             digest: Some(manifest.generation().to_owned()),
         },

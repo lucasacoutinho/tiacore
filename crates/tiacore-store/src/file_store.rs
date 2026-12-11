@@ -15,13 +15,17 @@ use crate::{
     coverage::same_template,
     lock::{LockOptions, StateLock},
     segments::{graph_generation, RuntimeStateManifest, StoredSegments},
-    state_files::{self, Snapshot, NO_GRAPH},
+    state_files::{self, Snapshot, VerifiedObject, NO_GRAPH},
 };
 
-// A wire graph owns its records and loses some JSON property ordering on
-// decode. Keep a bounded history of verified read snapshots so a subsequent
-// commit can recognize the original digest even after another writer lands.
+// Verified objects retain the original digest even when decoding changes JSON
+// property order or a later writer replaces the current manifest.
 const READ_HISTORY: usize = 4;
+
+struct ReadSnapshot {
+    manifest: RuntimeStateManifest,
+    objects: Vec<VerifiedObject>,
+}
 
 fn matches_snapshot(snapshot: &TiaRuntimeGraph, graph: &TiaRuntimeGraph) -> bool {
     snapshot == graph
@@ -34,7 +38,7 @@ fn matches_snapshot(snapshot: &TiaRuntimeGraph, graph: &TiaRuntimeGraph) -> bool
 
 #[derive(Default)]
 pub struct FileGraphStore {
-    snapshots: Mutex<VecDeque<Arc<Snapshot>>>,
+    snapshots: Mutex<VecDeque<Arc<ReadSnapshot>>>,
 }
 
 impl FileGraphStore {
@@ -42,25 +46,23 @@ impl FileGraphStore {
         Self::default()
     }
 
-    fn remember(&self, snapshot: Snapshot) -> Arc<Snapshot> {
+    fn remember(&self, manifest: RuntimeStateManifest, objects: Vec<VerifiedObject>) {
         let mut snapshots = self
             .snapshots
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let generation = snapshot.manifest.generation();
+        let generation = manifest.generation();
         if let Some(position) = snapshots
             .iter()
             .position(|held| held.manifest.generation() == generation)
         {
             snapshots.remove(position);
         }
-        let snapshot = Arc::new(snapshot);
-        snapshots.push_front(Arc::clone(&snapshot));
+        snapshots.push_front(Arc::new(ReadSnapshot { manifest, objects }));
         snapshots.truncate(READ_HISTORY);
-        snapshot
     }
 
-    fn snapshot(&self, digest: &str) -> Option<Arc<Snapshot>> {
+    fn snapshot(&self, digest: &str) -> Option<Arc<ReadSnapshot>> {
         let snapshots = self
             .snapshots
             .lock()
@@ -74,8 +76,20 @@ impl FileGraphStore {
 
 impl GraphStore for FileGraphStore {
     fn read(&self, cache_dir: &str) -> StoredGraph {
-        state_files::read_snapshot(Path::new(cache_dir))
-            .map_or(NO_GRAPH, |snapshot| self.remember(snapshot).stored_graph())
+        let Some(Snapshot {
+            graph,
+            manifest,
+            objects,
+        }) = state_files::read_snapshot(Path::new(cache_dir), true)
+        else {
+            return NO_GRAPH;
+        };
+        let digest = Some(manifest.generation().to_owned());
+        self.remember(manifest, objects);
+        StoredGraph {
+            graph: Some(graph),
+            digest,
+        }
     }
 
     fn commit(&self, cache_dir: &str, commit: GraphCommit) -> Result<GraphCommitResult, TiaError> {
@@ -104,22 +118,29 @@ impl CommitBackend for FileCommit<'_> {
     }
 
     fn matches_expected(&self, graph: &TiaRuntimeGraph, digest: &str) -> Result<bool, TiaError> {
-        if let Some(snapshot) = self.store.snapshot(digest) {
-            if matches_snapshot(&snapshot.graph, graph) {
-                return Ok(true);
-            }
-            return Ok(graph_generation(graph)? == digest);
-        }
-        if graph_generation(graph)? == digest {
+        let generation = graph_generation(graph);
+        if generation
+            .as_deref()
+            .is_ok_and(|canonical| canonical == digest)
+        {
             return Ok(true);
         }
+        if let Some(snapshot) = self.store.snapshot(digest) {
+            if state_files::replay_snapshot(&snapshot.manifest, &snapshot.objects)
+                .is_some_and(|verified| matches_snapshot(&verified, graph))
+            {
+                return Ok(true);
+            }
+            return generation.map(|_| false);
+        }
+        generation?;
         // Also admit a current snapshot obtained through another store instance.
         if state_files::read_generation(self.cache_dir).as_deref() == Some(digest)
-            && let Some(snapshot) = state_files::read_snapshot(self.cache_dir)
+            && let Some(snapshot) = state_files::read_snapshot(self.cache_dir, true)
             && snapshot.manifest.generation() == digest
             && matches_snapshot(&snapshot.graph, graph)
         {
-            self.store.remember(snapshot);
+            self.store.remember(snapshot.manifest, snapshot.objects);
             return Ok(true);
         }
         Ok(false)

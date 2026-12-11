@@ -253,6 +253,8 @@ export interface NativeCore {
   readonly root: string
   readonly plan: RunPlan
   readonly planJson: string
+  readonly planHeaderJson: string
+  readonly planGraphJson: string | null
   readonly partition: TiaRuntimeGraphPartition | null
   prepare(): RunPlan
   prepareAsync(sources?: Sources, callback?: ProviderCallback): Promise<void>
