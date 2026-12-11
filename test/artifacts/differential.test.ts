@@ -8,12 +8,12 @@ import type {
   TiaArtifactPublisherOptions,
 } from '../../src/core/artifacts.ts'
 import { GRAPH_SCHEMA_VERSION } from '../../src/core/runtime.ts'
-import { readArtifactArchive } from '../../src/engine/artifacts/archive.ts'
-import { portableGraphBytes } from '../../src/engine/artifacts/portable-graph.ts'
+import { readArtifactArchive } from '../../src/native/artifacts.ts'
+import { portableGraphBytes } from '../../src/native/artifacts.ts'
 import {
   createArtifactAttestation,
   verifyArtifactAttestation,
-} from '../../src/engine/artifacts/trust.ts'
+} from '../../src/entries/artifacts.ts'
 import { coverageGraph } from '../engine/support/graphs.ts'
 import { legacy } from '../support/legacy.ts'
 import { privateKeyPem, publicKeyPem, temporaryRoot } from './support.ts'

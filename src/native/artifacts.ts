@@ -5,7 +5,7 @@ import type {
   TiaArtifactTrustPolicy,
 } from '../core/artifacts.ts'
 import type { TiaRuntimeGraph } from '../core/runtime.ts'
-import { binding, nativeFunction } from './binding.ts'
+import { asyncNativeFunction, binding, nativeFunction } from './binding.ts'
 import { fromNative } from './errors.ts'
 
 import type { TiaArtifactTrustResult } from './binding-types.ts'
@@ -37,11 +37,27 @@ export function createArtifactAttestation(
 export function verifyArtifactAttestation(
   input: VerifyArtifactInput,
 ): TiaArtifactTrustResult {
-  const { now, ...options } = input
+  const { now, policy, ...options } = input
+  const nowMs = now?.getTime()
+  const { maxAgeSeconds, ...policyFields } = policy ?? {}
+  const nonFiniteMaxAge =
+    maxAgeSeconds === undefined || Number.isFinite(maxAgeSeconds)
+      ? undefined
+      : (String(maxAgeSeconds) as 'NaN' | 'Infinity' | '-Infinity')
   return fromNative(() =>
     binding().verifyArtifactAttestation({
       ...options,
-      ...(now === undefined ? {} : { nowMs: now.getTime() }),
+      ...(nowMs === undefined
+        ? {}
+        : Number.isFinite(nowMs)
+          ? { nowMs }
+          : { invalidNow: true }),
+      ...(nonFiniteMaxAge === undefined ? {} : { nonFiniteMaxAge }),
+      ...(policy === undefined
+        ? {}
+        : {
+            policy: nonFiniteMaxAge === undefined ? policy : policyFields,
+          }),
     }),
   )
 }
@@ -55,22 +71,41 @@ export const parseArtifactManifest = nativeFunction(
 export const attestationPayload = nativeFunction(
   (addon) => addon.attestationPayload,
 )
-export const readArtifactArchive = nativeFunction(
-  (addon) => addon.readArtifactArchive,
-)
-export const readArchiveAttestation = nativeFunction(
-  (addon) => addon.readArchiveAttestation,
-)
+export function readArtifactArchive(archive: Uint8Array, runner?: string) {
+  return fromNative(() =>
+    binding().readArtifactArchive(asBuffer(archive), runner),
+  )
+}
+
+export function readArchiveAttestation(archive: Uint8Array) {
+  return fromNative(() => binding().readArchiveAttestation(asBuffer(archive)))
+}
+
+function asBuffer(bytes: Uint8Array): Buffer {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+}
+
 export const writeArtifactArchive = nativeFunction(
   (addon) => addon.writeArtifactArchive,
 )
 export const portableGraphBytes = nativeFunction(
   (addon) => addon.portableGraphBytes,
 )
-export const parseArtifactGraph = nativeFunction(
-  (addon) => addon.parseArtifactGraph,
-)
+export function parseArtifactGraph(value: unknown): TiaRuntimeGraph | null {
+  if (typeof value === 'string') return binding().parseArtifactGraph(value)
+  if (value === null || typeof value !== 'object') return null
+  let text: string
+  try {
+    text = JSON.stringify(value)
+  } catch {
+    return null
+  }
+  return typeof text === 'string' ? binding().parseArtifactGraph(text) : null
+}
 export const publishGraph = nativeFunction((addon) => addon.publishGraph)
 export const restoreGraphFromSources = nativeFunction(
   (addon) => addon.restoreGraphFromSources,
+)
+export const restoreGraphFromSourcesAsync = asyncNativeFunction(
+  (addon) => addon.restoreGraphFromSourcesAsync,
 )

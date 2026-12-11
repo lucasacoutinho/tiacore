@@ -160,7 +160,7 @@ pub fn read_phase_snapshots(
             remaining_bytes -= bytes.len() as u64;
             let json: Value = serde_json::from_slice(&bytes).map_err(|error| {
                 invalid(format!(
-                    "invalid TIA verification snapshot: {name}: {error}"
+                    "invalid TIA verification snapshot: {name}: JSON {error}"
                 ))
             })?;
             read_snapshot(&json, phase)

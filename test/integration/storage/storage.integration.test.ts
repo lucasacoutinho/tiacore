@@ -11,15 +11,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import * as Effect from 'effect/Effect'
-import * as ManagedRuntime from 'effect/ManagedRuntime'
-import { afterAll, afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test } from 'vitest'
 
+import {
+  commitRuntimeGraph,
+  graphGeneration,
+  readRuntimeGraph,
+} from '../../../src/native/store.ts'
 import type { TiaRuntimeGraph } from '../../../src/core/runtime.ts'
-import { GraphStore } from '../../../src/engine/ports.ts'
-import { graphDigest } from '../../../src/engine/state/segments.ts'
 import { baseGraph } from '../../engine/support/graphs.ts'
-import { EngineLive } from '../../engine/support/layers.ts'
 import { TYPESCRIPT_FLAGS } from '../../support/node-version.ts'
 
 // The multi-process transaction test and the killed-writer failure injection.
@@ -33,12 +33,7 @@ const writer = fileURLToPath(
 const lockHolder = fileURLToPath(
   new URL('../../fixtures/transaction-lock-holder.mjs', import.meta.url),
 )
-const runtime = ManagedRuntime.make(EngineLive)
 const temporaryDirectories: string[] = []
-
-const store = <A>(
-  use: (store: GraphStore['Service']) => Effect.Effect<A, unknown>,
-) => runtime.runPromise(Effect.flatMap(GraphStore, use))
 
 function scratch(): string {
   const root = mkdtempSync(join(tmpdir(), 'tiacore-storage-'))
@@ -115,8 +110,6 @@ afterEach(() => {
   }
 })
 
-afterAll(() => runtime.dispose())
-
 describe('multi-process graph transactions', () => {
   test('retains every disjoint update from simultaneous writers', async () => {
     const root = scratch()
@@ -126,13 +119,11 @@ describe('multi-process graph transactions', () => {
     const expected = transactionGraph(8)
     const expectedPath = join(inputDir, 'expected.json')
     writeFileSync(expectedPath, JSON.stringify(expected))
-    await store((s) =>
-      s.commit(cacheDir, {
-        expected: null,
-        expectedDigest: null,
-        graph: expected,
-      }),
-    )
+    commitRuntimeGraph(cacheDir, {
+      expected: null,
+      expectedDigest: null,
+      graph: expected,
+    })
 
     const proposals = Array.from({ length: 8 }, (_, index) => {
       const proposed = structuredClone(expected)
@@ -152,7 +143,7 @@ describe('multi-process graph transactions', () => {
       results.map((result) => result.output).join('\n'),
     ).toEqual(Array(8).fill(0))
 
-    const saved = (await store((s) => s.read(cacheDir))).graph
+    const saved = readRuntimeGraph(cacheDir).graph
     expect(saved).not.toBeNull()
     expect(
       Array.from(
@@ -171,27 +162,23 @@ describe('failure injection', () => {
     const cacheDir = join(root, '.tia')
     const expected = baseGraph({ updatedAt: new Date(0).toISOString() })
     const proposed = baseGraph({ updatedAt: new Date(1).toISOString() })
-    await store((s) =>
-      s.commit(cacheDir, {
-        expected: null,
-        expectedDigest: null,
-        graph: expected,
-      }),
-    )
+    commitRuntimeGraph(cacheDir, {
+      expected: null,
+      expectedDigest: null,
+      graph: expected,
+    })
 
     await crashLockHolder(cacheDir)
     expect(existsSync(join(cacheDir, 'state.lock'))).toBe(true)
-    const committed = await store((s) =>
-      s.commit(cacheDir, {
-        expected,
-        expectedDigest: graphDigest(expected),
-        graph: proposed,
-        lockTimeoutMs: 1_000,
-      }),
-    )
+    const committed = commitRuntimeGraph(cacheDir, {
+      expected,
+      expectedDigest: graphGeneration(expected),
+      graph: proposed,
+      lockTimeoutMs: 1_000,
+    })
 
     expect(committed.status).toBe('committed')
-    expect((await store((s) => s.read(cacheDir))).graph).toEqual(proposed)
+    expect(readRuntimeGraph(cacheDir).graph).toEqual(proposed)
     expect(existsSync(join(cacheDir, 'state.lock'))).toBe(false)
     expect(
       readdirSync(cacheDir).filter((file) => file.endsWith('.tmp')),
@@ -202,17 +189,15 @@ describe('failure injection', () => {
     const root = scratch()
     const cacheDir = join(root, '.tia')
     const expected = baseGraph()
-    await store((s) =>
-      s.commit(cacheDir, {
-        expected: null,
-        expectedDigest: null,
-        graph: expected,
-      }),
-    )
+    commitRuntimeGraph(cacheDir, {
+      expected: null,
+      expectedDigest: null,
+      graph: expected,
+    })
     const { readFileSync } = await import('node:fs')
     const before = readFileSync(join(cacheDir, 'state.json'))
     await crashLockHolder(cacheDir)
     expect(readFileSync(join(cacheDir, 'state.json')).equals(before)).toBe(true)
-    expect((await store((s) => s.read(cacheDir))).graph).toEqual(expected)
+    expect(readRuntimeGraph(cacheDir).graph).toEqual(expected)
   })
 })

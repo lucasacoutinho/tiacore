@@ -116,3 +116,79 @@ impl<S: GraphStore + ?Sized> FilesystemArtifactProvider<'_, S> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tiacore_wire::{
+        ports::{GraphCommit, GraphCommitResult, StoredGraph},
+        runtime_graph::{Baseline, TiaRuntimeGraph, GRAPH_SCHEMA_VERSION},
+    };
+
+    struct UnusedStore;
+    impl GraphStore for UnusedStore {
+        fn read(&self, _: &str) -> StoredGraph {
+            unreachable!()
+        }
+        fn commit(&self, _: &str, _: GraphCommit) -> Result<GraphCommitResult, TiaError> {
+            unreachable!()
+        }
+        fn purge(&self, _: &str) -> Result<(), TiaError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn archive_removed_after_listing_is_skipped_while_other_archive_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = TiaRuntimeGraph {
+            baseline: Baseline {
+                sha: "abc".into(),
+                source: None,
+                working_tree: Default::default(),
+            },
+            collection_coverage: Default::default(),
+            collection_files: Default::default(),
+            complete: true,
+            coverage_complete: true,
+            coverage_maps: Default::default(),
+            edges: Default::default(),
+            fingerprint: "retention".into(),
+            partition: None,
+            results: Default::default(),
+            schema: GRAPH_SCHEMA_VERSION,
+            test_coverage: Default::default(),
+            test_edges: Default::default(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let bytes = serde_json::to_vec(&graph).unwrap();
+        let archive = crate::archive::write_artifact_archive(&[("graph.json", bytes)]).unwrap();
+        let gone = dir.path().join("a.zip");
+        let stays = dir.path().join("b.zip");
+        fs::write(&gone, &archive).unwrap();
+        fs::write(&stays, &archive).unwrap();
+        let mut files = Vec::new();
+        collect_files(dir.path().into(), &mut files);
+        assert_eq!(files, [gone.clone(), stays.clone()]);
+        fs::remove_file(&gone).unwrap();
+        let store = UnusedStore;
+        let provider = FilesystemArtifactProvider {
+            options: TiaFilesystemArtifactOptions::default(),
+            store: &store,
+        };
+        let context = ArtifactProviderContext {
+            fingerprint: "retention",
+            root: Some(dir.path()),
+            runner: None,
+        };
+        let candidates: Vec<_> = files
+            .iter()
+            .filter_map(|path| provider.candidate_at(path, context))
+            .collect();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(
+            candidates[0].id,
+            TiaArtifactId::Str(stays.to_str().unwrap().into())
+        );
+    }
+}

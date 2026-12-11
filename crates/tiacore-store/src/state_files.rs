@@ -48,6 +48,10 @@ pub(crate) fn bounded_file(
     if !fs::metadata(path).ok()?.is_file() {
         return None;
     }
+    read_opened_file(open_readonly(path).ok()?, maximum, exact)
+}
+
+fn open_readonly(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -56,7 +60,14 @@ pub(crate) fn bounded_file(
         // The path can be swapped for a FIFO between stat and open.
         options.custom_flags(libc::O_NONBLOCK);
     }
-    let mut file = options.open(path).ok()?;
+    options.open(path)
+}
+
+fn read_opened_file(
+    mut file: File,
+    maximum: usize,
+    exact: Option<usize>,
+) -> Option<(File, Vec<u8>)> {
     let metadata = file.metadata().ok()?;
     let size = usize::try_from(metadata.len()).ok()?;
     if !metadata.is_file() || size == 0 || size > maximum || exact.is_some_and(|len| len != size) {
@@ -226,5 +237,28 @@ pub fn clean_abandoned_writes(cache_dir: impl AsRef<Path>) {
                 let _ = fs::remove_file(entry.path());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_opened_manifest_is_bounded_even_if_replaced_after_the_path_check() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = state_path(temp.path());
+        let replacement = temp.path().join("replacement.json");
+        fs::write(&state, "{}").unwrap();
+        assert!(fs::metadata(&state).unwrap().is_file());
+        fs::write(
+            &replacement,
+            format!("{{}}{}", " ".repeat(MAX_MANIFEST_BYTES)),
+        )
+        .unwrap();
+        fs::rename(replacement, &state).unwrap();
+        assert!(
+            read_opened_file(open_readonly(&state).unwrap(), MAX_MANIFEST_BYTES, None).is_none()
+        );
     }
 }

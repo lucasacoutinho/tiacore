@@ -15,7 +15,7 @@ function zeros(counters: Record<string, number>): Record<string, number> {
 }
 
 /** A file's static maps with zeroed counters in canonical key order. */
-function coverageTemplate(
+export function coverageTemplate(
   file: Omit<FileCoverageData, 'path'>,
 ): TiaCoverageTemplate {
   const b: Record<string, number[]> = {}
@@ -33,7 +33,7 @@ function coverageTemplate(
 }
 
 /** Content digest that names a template in `TiaRuntimeGraph.coverageMaps`. */
-function coverageMapId(template: TiaCoverageTemplate): string {
+export function coverageMapId(template: TiaCoverageTemplate): string {
   return sha256Hex(Buffer.from(JSON.stringify(template)))
 }
 

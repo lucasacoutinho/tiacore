@@ -28,14 +28,38 @@ pub fn read_runtime_graph(env: &Env, cache_dir: String) -> Result<Unknown<'_>> {
 }
 
 #[napi]
-pub fn commit_runtime_graph(env: &Env, cache_dir: String, commit: Value) -> Result<Unknown<'_>> {
-    let commit: GraphCommit = decode(commit, "graph commit")?;
+pub fn commit_runtime_graph(env: &Env, cache_dir: String, commit: String) -> Result<Unknown<'_>> {
+    let commit = decode_commit(&commit)?;
     encode_js(
         env,
         FILE_STORE
             .commit(&cache_dir, commit)
             .map_err(native_error)?,
     )
+}
+
+#[napi]
+pub async fn read_runtime_graph_async(cache_dir: String) -> Result<String> {
+    crate::blocking(move || encode(FILE_STORE.read(&cache_dir)).map(|value| value.to_string()))
+        .await
+}
+
+#[napi]
+pub async fn commit_runtime_graph_async(cache_dir: String, commit: String) -> Result<String> {
+    crate::blocking(move || {
+        let commit = decode_commit(&commit)?;
+        encode(
+            FILE_STORE
+                .commit(&cache_dir, commit)
+                .map_err(native_error)?,
+        )
+        .map(|value| value.to_string())
+    })
+    .await
+}
+
+fn decode_commit(json: &str) -> Result<GraphCommit> {
+    serde_json::from_str(json).map_err(|error| invalid(format!("graph commit: {error}")))
 }
 
 #[napi]
@@ -70,7 +94,7 @@ pub fn merge_concurrent_graphs(
 
 #[napi]
 pub fn merge_partitioned_fragments(env: &Env, fragments: Value) -> Result<Option<Unknown<'_>>> {
-    let fragments: Vec<TiaRuntimeGraph> = decode(fragments, "partitioned fragments")?;
+    let fragments = decode_partition_fragments(fragments)?;
     merge::merge_partitioned_fragments(&fragments)
         .map_err(native_error)?
         .map(|result| {
@@ -80,6 +104,48 @@ pub fn merge_partitioned_fragments(env: &Env, fragments: Value) -> Result<Option
             )
         })
         .transpose()
+}
+
+fn decode_partition_fragments(mut fragments: Value) -> Result<Vec<TiaRuntimeGraph>> {
+    if let Some(items) = fragments.as_array_mut() {
+        for fragment in items {
+            if let Some(index) = fragment
+                .get_mut("partition")
+                .and_then(|partition| partition.get_mut("index"))
+                && let Some(number) = index.as_f64()
+                && (number.fract() != 0.0 || number.abs() > 9_007_199_254_740_991.0)
+            {
+                *index = Value::from(0);
+            }
+        }
+    }
+    decode(fragments, "partitioned fragments")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_fractional_partition_indexes_without_changing_used_positions() {
+        let mut first = update::empty_graph();
+        first.complete = false;
+        first.partition = Some(RuntimePartition {
+            group: None,
+            index: 1,
+            total: 2,
+        });
+        let mut second = first.clone();
+        second.partition.as_mut().unwrap().index = 2;
+        let mut fractional = serde_json::to_value(&first).unwrap();
+        fractional["partition"]["index"] = serde_json::json!(1.5);
+        let input = serde_json::json!([first, fractional, second]);
+        let fragments = decode_partition_fragments(input).unwrap();
+        let merged = merge::merge_partitioned_fragments(&fragments)
+            .unwrap()
+            .unwrap();
+        assert_eq!(merged.used, vec![0, 2]);
+    }
 }
 
 #[napi]
@@ -178,38 +244,117 @@ struct UpdateInput {
 }
 
 #[napi]
-pub fn update_runtime_graph(env: &Env, input: Value) -> Result<Unknown<'_>> {
+pub fn update_runtime_graph(env: &Env, input: String) -> Result<Unknown<'_>> {
+    encode_js(env, update_runtime_graph_input(&input)?)
+}
+
+fn update_runtime_graph_input(input: &str) -> Result<TiaRuntimeGraph> {
+    let mut input: Value = serde_json::from_str(input)
+        .map_err(|error| invalid(format!("runtime graph update: {error}")))?;
+    // The update always stamps the current schema and replaces the header.
+    // Only the cached record families are carried forward.
+    if let Some(previous) = input.get_mut("previous").and_then(Value::as_object_mut) {
+        previous.insert(
+            "schema".to_owned(),
+            Value::from(tiacore_wire::runtime_graph::GRAPH_SCHEMA_VERSION),
+        );
+    }
     let input: UpdateInput = decode(input, "runtime graph update")?;
     let header = input.header;
     let observations = input.observations;
-    encode_js(
-        env,
-        update::update_runtime_graph(GraphUpdateInput {
-            collection_coverage: observations.collection_coverage,
-            collection_files: observations.collection_files,
-            coverage_maps: observations.coverage_maps,
-            executed_files: observations.executed_files,
-            fallback_edges: observations.fallback_edges,
-            fully_executed_files: observations.fully_executed_files,
-            header: GraphHeader {
-                baseline: header.baseline,
-                complete: header.complete,
-                coverage_complete: header.coverage_complete,
-                fingerprint: header.fingerprint,
-                partition: header.partition,
-                updated_at: header.updated_at,
-            },
-            present_files: observations.present_files,
-            previous: input.previous.as_ref(),
-            results: observations.results,
-            root: Path::new(&input.root),
-            test_coverage: observations.test_coverage,
-            test_edges: observations.test_edges,
-        }),
-    )
+    Ok(update::update_runtime_graph(GraphUpdateInput {
+        collection_coverage: observations.collection_coverage,
+        collection_files: observations.collection_files,
+        coverage_maps: observations.coverage_maps,
+        executed_files: observations.executed_files,
+        fallback_edges: observations.fallback_edges,
+        fully_executed_files: observations.fully_executed_files,
+        header: GraphHeader {
+            baseline: header.baseline,
+            complete: header.complete,
+            coverage_complete: header.coverage_complete,
+            fingerprint: header.fingerprint,
+            partition: header.partition,
+            updated_at: header.updated_at,
+        },
+        present_files: observations.present_files,
+        previous: input.previous.as_ref(),
+        results: observations.results,
+        root: Path::new(&input.root),
+        test_coverage: observations.test_coverage,
+        test_edges: observations.test_edges,
+    }))
 }
 
 #[napi]
 pub fn empty_runtime_graph() -> Result<Value> {
     encode(update::empty_graph())
+}
+
+#[cfg(test)]
+mod store_binding_tests {
+    use super::*;
+    use napi::bindgen_prelude::block_on;
+    use serde_json::json;
+
+    #[test]
+    fn json_update_carries_forward_coverage_above_the_addon_value_limit() {
+        let mut previous = encode(update::empty_graph()).unwrap();
+        previous["schema"] = json!(0);
+        previous["coverageMaps"]["map"] = json!({
+            "b": {}, "branchMap": {}, "f": {}, "fnMap": {}, "s": {}, "statementMap": {}
+        });
+        previous["testCoverage"]["__proto__"] = json!({
+            "src/a.ts": {"b": {}, "f": {}, "s": {}, "map": "map"}
+        });
+        let mut request = json!({
+            "header": {
+                "baseline": {"sha": "head", "workingTree": {}},
+                "complete": true, "coverageComplete": true,
+                "fingerprint": "coverage", "updatedAt": "2026-01-02T00:00:00.000Z"
+            },
+            "previous": previous,
+            "root": "."
+        });
+        let count = 1_000_001;
+        request["previous"]["coverageMaps"]["map"]["statementMap"]["metadata"] =
+            Value::Array(vec![Value::Null; count]);
+        let large_json = request.to_string();
+        drop(request);
+
+        let graph = update_runtime_graph_input(&large_json).unwrap();
+        assert_eq!(graph.fingerprint, "coverage");
+        assert_eq!(graph.test_coverage["__proto__"]["src/a.ts"].map, "map");
+        assert_eq!(
+            graph.coverage_maps["map"].statement_map["metadata"]
+                .as_array()
+                .unwrap()
+                .len(),
+            count
+        );
+    }
+
+    #[test]
+    fn asynchronous_store_round_trips_and_rejects_invalid_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap().to_owned();
+        let mut graph = encode(update::empty_graph()).unwrap();
+        graph["edges"]["__proto__"] = json!(["src/a.ts"]);
+        let missing: Value =
+            serde_json::from_str(&block_on(read_runtime_graph_async(path.clone())).unwrap())
+                .unwrap();
+        assert_eq!(missing["graph"], Value::Null);
+        let commit = json!({ "expected": null, "expectedDigest": null, "graph": graph });
+        let result: Value = serde_json::from_str(
+            &block_on(commit_runtime_graph_async(path.clone(), commit.to_string())).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["status"], "committed");
+        let stored: Value =
+            serde_json::from_str(&block_on(read_runtime_graph_async(path.clone())).unwrap())
+                .unwrap();
+        assert_eq!(stored["graph"], graph);
+        assert!(stored["digest"].as_str().is_some());
+        assert!(block_on(commit_runtime_graph_async(path, "{}".into())).is_err());
+    }
 }

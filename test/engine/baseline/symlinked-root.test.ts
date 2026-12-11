@@ -1,12 +1,13 @@
+import {
+  captureBaseline,
+  changedSince as changesFromBaseline,
+} from '../../../src/native/engine.ts'
 import { symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
-import * as Effect from 'effect/Effect'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import type { Baseline } from '../../../src/core/runtime.ts'
-import { Baselines } from '../../../src/engine/ports.ts'
-import { EngineLive } from '../support/layers.ts'
 import { cleanupScratch, put, repository, scratch } from '../support/repos.ts'
 
 // git prints the repository top with symlinks resolved (macOS reaches its
@@ -14,13 +15,13 @@ import { cleanupScratch, put, repository, scratch } from '../support/repos.ts'
 // through a symlink must get the baseline its real path gets, hashes
 // included, so a file outside the project is still hashed where it lives.
 
-const run = <A>(program: Effect.Effect<A, never, Baselines>): Promise<A> =>
-  Effect.runPromise(program.pipe(Effect.provide(EngineLive)))
-
-const capture = (root: string) =>
-  run(Effect.flatMap(Baselines, (b) => b.capture(root, [])))
-const changedSince = (root: string, baseline: Baseline) =>
-  run(Effect.flatMap(Baselines, (b) => b.changedSince(root, baseline, [])))
+const capture = (root: string, ignored: string[] = []) =>
+  captureBaseline(root, ignored)
+const changedSince = (
+  root: string,
+  baseline: Baseline,
+  ignored: string[] = [],
+) => changesFromBaseline(root, baseline, ignored)
 
 afterEach(cleanupScratch)
 

@@ -1,16 +1,16 @@
 import {
   copyFileSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
 
-import * as Effect from 'effect/Effect'
-import * as FileSystem from 'effect/FileSystem'
-import { expect, layer } from '@effect/vitest'
+import { afterEach, describe, expect, test } from 'vitest'
 
 import type {
   CachedTestResult,
@@ -18,20 +18,47 @@ import type {
   TiaRuntimeGraph,
   TiaTestEdge,
 } from '../../../src/core/runtime.ts'
-import { GraphStore } from '../../../src/engine/ports.ts'
 import {
-  graphSegments,
-  segmentsOf,
-  type SegmentReference,
-} from '../../../src/engine/state/segments.ts'
-import { makeStateFiles } from '../../../src/engine/state/state-files.ts'
-import { updateGraph } from '../../../src/engine/state/update.ts'
+  commitRuntimeGraph,
+  readRuntimeGraph,
+  updateRuntimeGraph,
+} from '../../../src/native/store.ts'
 import {
   runtimeGraph,
   testFileName,
   type GraphShape,
 } from '../../support/bench-graph.ts'
-import { EngineLive, tempDirectory } from '../support/layers.ts'
+const dirs: string[] = []
+function tempDirectory(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  dirs.push(dir)
+  return dir
+}
+afterEach(() => {
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { recursive: true, force: true })
+})
+const store = { commit: commitRuntimeGraph, read: readRuntimeGraph }
+function writePlain(dir: string, graph: TiaRuntimeGraph) {
+  rmSync(join(dir, 'state.json'), { force: true })
+  expect(
+    store.commit(dir, { expected: null, expectedDigest: null, graph }).status,
+  ).toBe('committed')
+}
+type Manifest = { segments: Record<string, Array<{ sha256: string }>> }
+function manifest(dir: string): Manifest {
+  return JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')) as Manifest
+}
+function sharedBuckets(before: Manifest, after: Manifest): number {
+  return Object.entries(after.segments).reduce(
+    (sum, [domain, refs]) =>
+      sum +
+      refs.filter(
+        (ref, index) => before.segments[domain]?.[index]?.sha256 === ref.sha256,
+      ).length,
+    0,
+  )
+}
 
 // A commit reuses the stored objects of the buckets its graph left unchanged
 // instead of serializing them again. These tests hold that optimisation to the
@@ -82,25 +109,6 @@ function expectSameBytes(actual: string, expected: string): void {
   for (const [path, bytes] of left) {
     expect(bytes.equals(right.get(path)!), path).toBe(true)
   }
-}
-
-/**
- * Checks that every bucket `graph` shares with `base` serializes to the
- * object it would reuse, and returns how many buckets it shares.
- */
-function reusedBuckets(graph: TiaRuntimeGraph, base: TiaRuntimeGraph): number {
-  const pending = segmentsOf(graph, graphSegments(base))
-  let reused = 0
-  let step = pending.next()
-  while (step.done !== true) {
-    const { reference } = step.value.serialize()
-    if (step.value.stored !== null) {
-      expect(reference).toEqual<SegmentReference>(step.value.stored)
-      reused += 1
-    }
-    step = pending.next(reference)
-  }
-  return reused
 }
 
 /** A run that reran some tests of a few files and maybe deleted a file. */
@@ -172,7 +180,6 @@ function randomRun(
       complete: true,
       coverageComplete: true,
       fingerprint: 'fingerprint',
-      partition: null,
       updatedAt: new Date(step * 1000).toISOString(),
     },
     presentFiles: [],
@@ -183,106 +190,99 @@ function randomRun(
   }
 }
 
-layer(EngineLive, { excludeTestServices: true })('bucket reuse', (it) => {
-  it.effect(
-    'leaves the same bytes on disk as a write that serializes every bucket',
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const store = yield* GraphStore
-        const files = makeStateFiles(fs)
-        const root = yield* tempDirectory('tia-reuse-root-')
-        for (let file = 0; file < SHAPE.testFiles; file += 1) {
-          const path = join(root, testFileName(file))
-          mkdirSync(dirname(path), { recursive: true })
-          writeFileSync(path, '')
-        }
-        const reusing = yield* tempDirectory('tia-reuse-')
-        const plain = yield* tempDirectory('tia-plain-')
-        const initial = runtimeGraph(SHAPE)
-        yield* store.commit(reusing, {
-          expected: null,
-          expectedDigest: null,
-          graph: initial,
-        })
-        yield* files.write(plain, initial, null)
-        expectSameBytes(reusing, plain)
+describe('bucket reuse', () => {
+  test('leaves the same bytes on disk as a write that serializes every bucket', () => {
+    const root = tempDirectory('tia-reuse-root-')
+    for (let file = 0; file < SHAPE.testFiles; file += 1) {
+      const path = join(root, testFileName(file))
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, '')
+    }
+    const reusing = tempDirectory('tia-reuse-')
+    const plain = tempDirectory('tia-plain-')
+    const initial = runtimeGraph(SHAPE)
+    store.commit(reusing, {
+      expected: null,
+      expectedDigest: null,
+      graph: initial,
+    })
+    writePlain(plain, initial)
+    expectSameBytes(reusing, plain)
 
-        const random = seeded(0x5eed)
-        let reused = 0
-        for (let step = 1; step <= 24; step += 1) {
-          const stored = yield* store.read(reusing)
-          const previous = stored.graph!
-          const next = yield* updateGraph({
-            ...randomRun(random, previous, root, step),
-            previous,
-          })
-          reused += reusedBuckets(next, previous)
-          if (step % 8 === 0) {
-            // A directory whose manifest matches but whose objects are gone,
-            // as when the commit goes to another cache directory.
-            const elsewhere = yield* tempDirectory('tia-elsewhere-')
-            copyFileSync(
-              join(reusing, 'state.json'),
-              join(elsewhere, 'state.json'),
-            )
-            const moved = yield* store.commit(elsewhere, {
-              expected: previous,
-              expectedDigest: stored.digest,
-              graph: next,
-            })
-            expect(moved.status).toBe('committed')
-            expect((yield* store.read(elsewhere)).graph).toEqual(next)
-          }
-          const committed = yield* store.commit(reusing, {
-            expected: previous,
-            expectedDigest: stored.digest,
-            graph: next,
-          })
-          expect(committed.status).toBe('committed')
-          yield* files.write(plain, next, null)
-          expectSameBytes(reusing, plain)
-          expect((yield* store.read(reusing)).graph).toEqual(next)
-        }
-        // Most buckets of a small run's graph are the ones the store read.
-        expect(reused).toBeGreaterThan(24 * 100)
-      }),
-  )
-
-  it.effect('repairs a reused object corrupted after the read', () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const store = yield* GraphStore
-      const cacheDir = yield* tempDirectory('tia-reuse-')
-      yield* store.commit(cacheDir, {
-        expected: null,
-        expectedDigest: null,
-        graph: runtimeGraph(SHAPE),
-      })
-      const stored = yield* store.read(cacheDir)
+    const random = seeded(0x5eed)
+    let reused = 0
+    for (let step = 1; step <= 24; step += 1) {
+      const stored = store.read(reusing)
       const previous = stored.graph!
-      const next: TiaRuntimeGraph = {
-        ...previous,
-        updatedAt: '2026-02-02T00:00:00.000Z',
+      const input = randomRun(random, previous, root, step)
+      const next = updateRuntimeGraph({
+        ...input,
+        previous,
+        collectionCoverage: Object.fromEntries(input.collectionCoverage),
+        collectionFiles: Object.fromEntries(input.collectionFiles),
+        results: Object.fromEntries(input.results),
+        testCoverage: Object.fromEntries(input.testCoverage),
+        testEdges: Object.fromEntries(input.testEdges),
+      })
+      const before = manifest(reusing)
+      if (step % 8 === 0) {
+        // A directory whose manifest matches but whose objects are gone,
+        // as when the commit goes to another cache directory.
+        const elsewhere = tempDirectory('tia-elsewhere-')
+        copyFileSync(join(reusing, 'state.json'), join(elsewhere, 'state.json'))
+        const moved = store.commit(elsewhere, {
+          expected: previous,
+          expectedDigest: stored.digest,
+          graph: next,
+        })
+        expect(moved.status).toBe('committed')
+        expect(store.read(elsewhere).graph).toEqual(next)
       }
-      const manifest = JSON.parse(
-        readFileSync(join(cacheDir, 'state.json'), 'utf8'),
-      ) as { segments: { results: Array<{ sha256: string }> } }
-      const object = join(
-        cacheDir,
-        'objects',
-        `${manifest.segments.results[0]!.sha256}.json`,
-      )
-      const original = yield* fs.readFileString(object)
-      yield* fs.writeFileString(object, 'x'.repeat(original.length))
-      const committed = yield* store.commit(cacheDir, {
+      const committed = store.commit(reusing, {
         expected: previous,
         expectedDigest: stored.digest,
         graph: next,
       })
       expect(committed.status).toBe('committed')
-      expect(yield* fs.readFileString(object)).toBe(original)
-      expect((yield* store.read(cacheDir)).graph).toEqual(next)
-    }),
-  )
+      reused += sharedBuckets(before, manifest(reusing))
+      writePlain(plain, next)
+      expectSameBytes(reusing, plain)
+      expect(store.read(reusing).graph).toEqual(next)
+    }
+    // Most buckets of a small run's graph are the ones the store read.
+    expect(reused).toBeGreaterThan(24 * 100)
+  })
+
+  test('repairs a reused object corrupted after the read', () => {
+    const cacheDir = tempDirectory('tia-reuse-')
+    store.commit(cacheDir, {
+      expected: null,
+      expectedDigest: null,
+      graph: runtimeGraph(SHAPE),
+    })
+    const stored = store.read(cacheDir)
+    const previous = stored.graph!
+    const next: TiaRuntimeGraph = {
+      ...previous,
+      updatedAt: '2026-02-02T00:00:00.000Z',
+    }
+    const storedManifest = JSON.parse(
+      readFileSync(join(cacheDir, 'state.json'), 'utf8'),
+    ) as { segments: { results: Array<{ sha256: string }> } }
+    const object = join(
+      cacheDir,
+      'objects',
+      `${storedManifest.segments.results[0]!.sha256}.json`,
+    )
+    const original = readFileSync(object, 'utf8')
+    writeFileSync(object, 'x'.repeat(original.length))
+    const committed = store.commit(cacheDir, {
+      expected: previous,
+      expectedDigest: stored.digest,
+      graph: next,
+    })
+    expect(committed.status).toBe('committed')
+    expect(readFileSync(object, 'utf8')).toBe(original)
+    expect(store.read(cacheDir).graph).toEqual(next)
+  })
 })

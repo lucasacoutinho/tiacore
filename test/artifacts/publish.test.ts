@@ -17,12 +17,12 @@ import type { TiaRuntimeGraph } from '../../src/core/runtime.ts'
 import {
   readArtifactArchive,
   writeArtifactArchive,
-} from '../../src/engine/artifacts/archive.ts'
+} from '../../src/native/artifacts.ts'
 import {
   createFilesystemArtifactSink,
   tia,
-} from '../../src/engine/artifacts/publisher.ts'
-import { verifyArtifactAttestation } from '../../src/engine/artifacts/trust.ts'
+} from '../../src/entries/artifacts.ts'
+import { verifyArtifactAttestation } from '../../src/entries/artifacts.ts'
 import {
   archiveGraph,
   graph as baseGraph,
@@ -424,9 +424,9 @@ describe('deterministic archives', () => {
   })
 
   test('the archive does not depend on the time zone or the wall clock', () => {
-    const entries: Array<[string, Uint8Array]> = [
-      ['graph.json', new TextEncoder().encode('{"a":1}\n')],
-      ['attestation.json', new TextEncoder().encode('{}\n')],
+    const entries = [
+      { name: 'graph.json', data: Buffer.from('{"a":1}\n') },
+      { name: 'attestation.json', data: Buffer.from('{}\n') },
     ]
     const original = process.env['TZ']
     try {

@@ -1,4 +1,5 @@
-import { emptyGraph } from '../../src/engine/state/update.ts'
+import { compareVerificationSnapshots } from '../../src/native/assurance.ts'
+import { emptyRuntimeGraph as emptyGraph } from '../../src/native/store.ts'
 import type {
   TiaImpactGraph,
   TiaImpactPlan,
@@ -6,6 +7,7 @@ import type {
 } from '../../src/core/protocol.ts'
 import type { TiaRuntimeGraph } from '../../src/core/runtime.ts'
 import type {
+  TiaPhaseSnapshot,
   TiaProtocolVerificationSnapshot,
   TiaVerificationPhase,
   TiaVerificationSnapshot,
@@ -153,4 +155,11 @@ export function protocolSnapshot(
     suiteOutcomes: Object.fromEntries(executed.map((id) => [id, 'passed'])),
     ...overrides,
   }
+}
+
+export function compareSnapshots(
+  selective: TiaPhaseSnapshot,
+  full: TiaPhaseSnapshot,
+) {
+  return compareVerificationSnapshots({ selective, full }).runners[0]!
 }

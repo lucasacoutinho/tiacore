@@ -3,19 +3,14 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import * as Effect from 'effect/Effect'
-import * as Fiber from 'effect/Fiber'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
-import { inheritedEnvironment, runProcess } from '../../src/engine/process.ts'
-import { executeSuites } from '../../src/engine/scheduling.ts'
-import { executeAdapterCertification } from '../../src/entries/conformance.ts'
 import {
-  disposeHost,
-  type HostServices,
-  runPromise,
-} from '../../src/host/runtime.ts'
-import type { TiaError } from '../../src/wire/errors.ts'
+  inheritedEnvironment,
+  runProcess,
+} from '../../src/runners/shared/process.ts'
+import { executeSuites } from '../../src/runners/shared/scheduling.ts'
+import { executeAdapterCertification } from '../../src/entries/conformance.ts'
 import { assertNoLeak } from '../support/leak.ts'
 
 // Every path that ends a child early (interruption, which is what a
@@ -28,14 +23,18 @@ beforeAll(() => {
   directory = mkdtempSync(join(tmpdir(), 'tiacore-process-leak-'))
 })
 
-afterAll(async () => {
-  await disposeHost()
+afterAll(() => {
   rmSync(directory, { force: true, recursive: true })
 })
 
 const alive = (pid: number): boolean => {
   try {
     process.kill(pid, 0)
+    if (
+      process.platform === 'linux' &&
+      /\) Z /u.test(readFileSync(`/proc/${pid}/stat`, 'utf8'))
+    )
+      return false
     return true
   } catch {
     return false
@@ -96,22 +95,21 @@ function pidsOf(tag: string): number[] {
  * is for the processes, not for a clock, so a loaded machine cannot make the
  * test pass without having started anything.
  */
-const interruptOnceStarted = (
+async function interruptOnceStarted(
   tag: string,
   expected: number,
-  program: Effect.Effect<unknown, TiaError, HostServices>,
-) =>
-  runPromise(
-    Effect.gen(function* () {
-      const fiber = yield* Effect.forkChild(program)
-      const deadline = Date.now() + 60_000
-      while (pidsOf(tag).length < expected && Date.now() < deadline) {
-        yield* Effect.sleep(10)
-      }
-      yield* Fiber.interrupt(fiber)
-      expect(pidsOf(tag)).toHaveLength(expected)
-    }),
-  )
+  start: (signal: AbortSignal) => Promise<unknown>,
+) {
+  const controller = new AbortController()
+  const execution = start(controller.signal)
+  const deadline = Date.now() + 60_000
+  while (pidsOf(tag).length < expected && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  controller.abort()
+  await expect(execution).rejects.toMatchObject({ name: 'AbortError' })
+  expect(pidsOf(tag)).toHaveLength(expected)
+}
 
 /** Runs `script(tag, 'exit')` to a clean exit and returns the pids it wrote. */
 const cleanExit = async (
@@ -119,16 +117,14 @@ const cleanExit = async (
   group: 'own' | 'shared',
   stdio: 'capture' | 'discard' | 'terminal',
 ) => {
-  const outcome = await runPromise(
-    runProcess({
-      args: ['-e', script(tag, 'exit')],
-      command: process.execPath,
-      cwd: directory,
-      env: inheritedEnvironment(),
-      group,
-      stdio,
-    }),
-  )
+  const outcome = await runProcess({
+    args: ['-e', script(tag, 'exit')],
+    command: process.execPath,
+    cwd: directory,
+    env: inheritedEnvironment(),
+    group,
+    stdio,
+  })
   expect(outcome.code).toBe(0)
   return pidsOf(tag)
 }
@@ -143,10 +139,9 @@ describe('child processes that end early', () => {
         const interruptedTag = `interrupted-${tick}`
         const floodTag = `flood-${tick}`
         tags.push(interruptedTag, floodTag)
-        await interruptOnceStarted(
-          interruptedTag,
-          2,
+        await interruptOnceStarted(interruptedTag, 2, (signal) =>
           runProcess({
+            signal,
             args: ['-e', script(interruptedTag, 'sleep')],
             command: process.execPath,
             cwd: directory,
@@ -154,17 +149,15 @@ describe('child processes that end early', () => {
             stdio: 'capture',
           }),
         )
-        const flooded = await runPromise(
-          runProcess({
-            args: ['-e', script(floodTag, 'flood')],
-            command: process.execPath,
-            cwd: directory,
-            env: inheritedEnvironment(),
-            maxOutputBytes: 256 * 1024,
-            stdio: 'capture',
-            timeoutMs: 60_000,
-          }),
-        )
+        const flooded = await runProcess({
+          args: ['-e', script(floodTag, 'flood')],
+          command: process.execPath,
+          cwd: directory,
+          env: inheritedEnvironment(),
+          maxOutputBytes: 256 * 1024,
+          stdio: 'capture',
+          timeoutMs: 60_000,
+        })
         expect(flooded.overflowed).toBe(true)
       },
       { batches: 2, bytesPerOperation: 65_536, iterations: 5 },
@@ -207,7 +200,7 @@ describe('child processes that end early', () => {
     60_000,
   )
 
-  test('an interrupted external-suite run kills its child and releases its fibers', async () => {
+  test('an interrupted external-suite run kills its child and releases its processes', async () => {
     const tags: string[] = []
     let tick = 0
     const result = await assertNoLeak(
@@ -215,10 +208,9 @@ describe('child processes that end early', () => {
         tick += 1
         const tag = `suite-${tick}`
         tags.push(tag)
-        await interruptOnceStarted(
-          tag,
-          1,
+        await interruptOnceStarted(tag, 1, (signal) =>
           executeSuites({
+            signal,
             // Suites share this process's group so a terminal's Ctrl-C reaches
             // them, so only the child itself is killed.
             argumentsFor: () => ['-e', script(tag, 'sleep', false)],

@@ -1,4 +1,4 @@
-use napi::{bindgen_prelude::Buffer, Env, Result, Unknown};
+use napi::{bindgen_prelude::Buffer, Result};
 use napi_derive::napi;
 use serde_json::{json, Value};
 use tiacore_wire::{
@@ -10,7 +10,7 @@ use tiacore_wire::{
     verification::{TIA_VERIFICATION_RECEIPT_VERSION, TIA_VERIFICATION_SNAPSHOT_VERSION},
 };
 
-use crate::{decode, encode, encode_optional, encode_optional_js, native_error};
+use crate::{decode, encode, encode_optional, native_error};
 
 #[napi]
 pub fn parse_impact_graph(value: Value) -> Result<Value> {
@@ -44,8 +44,10 @@ pub fn sha256_hex(data: Buffer) -> String {
 }
 
 #[napi]
-pub fn parse_runtime_graph(env: &Env, value: Value) -> Result<Option<Unknown<'_>>> {
-    encode_optional_js(env, runtime_graph::parse_runtime_graph(&value))
+pub fn is_runtime_graph_json(json: String) -> bool {
+    serde_json::from_str(&json)
+        .ok()
+        .is_some_and(|value| runtime_graph::parse_runtime_graph(&value).is_some())
 }
 
 #[napi]

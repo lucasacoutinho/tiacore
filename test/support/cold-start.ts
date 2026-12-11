@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -8,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 // Cold start of the engine in a git project: the first prepare and the first
@@ -30,8 +31,8 @@ const TEST_FILES = 40
 
 /**
  * Runs the engine in this process, counting the child processes it starts.
- * Child processes are counted by wrapping `child_process` before the engine is
- * imported, so every way of starting one is seen. The mode picks the phases:
+ * Git invocations are recorded by a wrapper on PATH. Other Node child
+ * processes are counted through child_process. The mode picks the phases:
  *
  * - `cold`: a first prepare and commit, with no stored graph (the default).
  * - `second`: `cold`, then one source file changes and a second prepare runs in
@@ -42,19 +43,24 @@ const TEST_FILES = 40
 const CHILD = `
 import cp from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
-import { readdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
 
 const [entry, root, mode = 'cold'] = process.argv.slice(1)
 const spawned = []
 for (const name of ['spawn', 'execFile', 'execFileSync', 'spawnSync']) {
   const original = cp[name]
   cp[name] = function (...args) {
-    spawned.push(String(args[0]))
+    if (String(args[0]) !== 'git') spawned.push(String(args[0]))
     return original.apply(this, args)
   }
 }
 syncBuiltinESMExports()
+const collected = () => {
+  const file = process.env.TIA_TEST_GIT_LOG
+  const commands = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\\n') : []
+  return [...spawned, ...commands]
+}
 
 const started = performance.now()
 const { TiaCore } = await import(entry)
@@ -72,12 +78,12 @@ const summary = (plan) => ({ affected: plan.affectedTests.length, mode: plan.mod
 const core = new TiaCore(options)
 const plan = await core.prepare()
 const prepared = performance.now()
-const afterPrepare = spawned.length
+const afterPrepare = collected()
 const result = {
   import: imported - started,
   plan: summary(plan),
   prepare: prepared - imported,
-  prepareSpawns: spawned.slice(0, afterPrepare),
+  prepareSpawns: afterPrepare,
 }
 if (mode !== 'prepare') {
   await core.commit(
@@ -92,15 +98,15 @@ if (mode !== 'prepare') {
   )
   const committed = performance.now()
   result.commit = committed - prepared
-  result.commitSpawns = spawned.slice(afterPrepare)
+  result.commitSpawns = collected().slice(afterPrepare.length)
   if (mode === 'second') {
     writeFileSync(join(root, 'src', 'm0.ts'), 'export const value = "second"\\n')
-    const beforeSecond = spawned.length
+    const beforeSecond = collected().length
     const again = performance.now()
     const second = await new TiaCore(options).prepare()
     result.second = performance.now() - again
     result.secondPlan = summary(second)
-    result.secondSpawns = spawned.slice(beforeSecond)
+    result.secondSpawns = collected().slice(beforeSecond)
   }
 }
 console.log(JSON.stringify(result))
@@ -198,11 +204,41 @@ export function dropColdTemplate(project: ColdTemplate): void {
 }
 
 function childOutput<T>(entry: string, root: string, mode: string): T {
-  const result = spawnSync(
-    process.execPath,
-    ['--input-type=module', '-e', CHILD, pathToFileURL(entry).href, root, mode],
-    { encoding: 'utf8' },
+  const directory = mkdtempSync(join(tmpdir(), 'tiacore-git-observer-'))
+  const executable = join(directory, 'git')
+  const git = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+  writeFileSync(
+    executable,
+    '#!/bin/sh\nprintf "git\\n" >> "$TIA_TEST_GIT_LOG"\nexec "$TIA_TEST_GIT" "$@"\n',
   )
+  chmodSync(executable, 0o755)
+  const result = (() => {
+    try {
+      return spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          CHILD,
+          pathToFileURL(entry).href,
+          root,
+          mode,
+        ],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: [directory, process.env.PATH].join(delimiter),
+            TIA_TEST_GIT: git,
+            TIA_TEST_GIT_LOG: join(directory, 'commands'),
+          },
+        },
+      )
+    } finally {
+      rmSync(directory, { force: true, recursive: true })
+    }
+  })()
+
   if (result.status !== 0) throw new Error(result.stderr)
   const line = result.stdout.trim().split('\n').at(-1) ?? ''
   return JSON.parse(line)

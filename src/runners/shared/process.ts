@@ -14,6 +14,9 @@ export interface ProcessSpec {
   command: string
   cwd: string
   env: Readonly<Record<string, string | undefined>>
+  group?: 'own' | 'shared'
+  maxOutputBytes?: number
+  signal?: AbortSignal
   stdio: 'capture' | 'discard' | 'forward' | 'terminal'
   timeoutMs?: number
 }
@@ -25,11 +28,20 @@ const streams = {
   terminal: ['inherit', 'inherit', 'inherit'],
 } as const
 
-export function runProcess(
-  spec: ProcessSpec,
-): Promise<{ code: number | null; output: string; status: number }> {
+export interface ProcessOutcome {
+  code: number | null
+  output: string
+  overflowed: boolean
+  status: number
+  timedOut: boolean
+}
+
+export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
   return new Promise((resolve, reject) => {
-    const detached = spec.stdio !== 'terminal' && process.platform !== 'win32'
+    spec.signal?.throwIfAborted()
+    const detached =
+      (spec.group ?? (spec.stdio === 'terminal' ? 'shared' : 'own')) ===
+        'own' && process.platform !== 'win32'
     const child = spawn(spec.command, spec.args, {
       cwd: spec.cwd,
       detached,
@@ -49,36 +61,75 @@ export function runProcess(
         }
       }
     }
+    let bytes = 0
+    let overflowed = false
+    let timedOut = false
+    let drain: NodeJS.Timeout | undefined
     const chunks: Buffer[] = []
-    child.stdout?.on('data', (chunk: Buffer) => chunks.push(chunk))
-    child.stderr?.on('data', (chunk: Buffer) => chunks.push(chunk))
+    const collect = (chunk: Buffer) => {
+      if (overflowed) return
+      bytes += chunk.byteLength
+      if (bytes > (spec.maxOutputBytes ?? Infinity)) {
+        overflowed = true
+        kill()
+      } else chunks.push(chunk)
+    }
+    child.stdout?.on('data', collect)
+    child.stderr?.on('data', collect)
+
+    const abort = () => kill()
+    spec.signal?.addEventListener('abort', abort, { once: true })
     const deadline =
       spec.timeoutMs === undefined
         ? undefined
-        : setTimeout(kill, spec.timeoutMs)
-    child.once('error', (error) => {
+        : setTimeout(() => {
+            timedOut = true
+            kill()
+          }, spec.timeoutMs)
+    const cleanup = () => {
       clearTimeout(deadline)
-      reject(error)
+      clearTimeout(drain)
+      spec.signal?.removeEventListener('abort', abort)
+    }
+    child.once('error', (cause) => {
+      cleanup()
+      reject(
+        Object.assign(new Error(cause.message, { cause }), { _tag: 'TiaIo' }),
+      )
     })
     child.once('exit', () => {
       clearTimeout(deadline)
       if (detached) kill()
+      if (spec.stdio === 'capture') {
+        drain = setTimeout(() => {
+          child.stdout?.destroy()
+          child.stderr?.destroy()
+        }, 1000)
+      }
     })
     child.once('close', (code) => {
-      clearTimeout(deadline)
-      resolve({
-        code,
-        output: Buffer.concat(chunks).toString(),
-        status: code ?? 128,
-      })
+      cleanup()
+      if (spec.signal?.aborted) {
+        reject(spec.signal.reason)
+      } else {
+        const exit = timedOut ? null : code
+        resolve({
+          code: exit,
+          output: Buffer.concat(chunks).toString(),
+          overflowed,
+          status: exit ?? 128,
+          timedOut,
+        })
+      }
     })
   })
 }
 
 export async function runAttached(
-  spec: Omit<ProcessSpec, 'stdio'>,
+  spec: Omit<ProcessSpec, 'group' | 'stdio'>,
 ): Promise<number> {
-  return (await runProcess({ ...spec, stdio: 'terminal' })).status
+  return (await runProcess({ ...spec, group: 'shared', stdio: 'terminal' }))
+    .status
 }
 
 export async function temporaryDirectory<T>(

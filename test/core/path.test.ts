@@ -1,25 +1,18 @@
-import { describe, expect, it } from '@effect/vitest'
-import * as Arbitrary from 'effect/Arbitrary'
-import * as Schema from 'effect/Schema'
+import { describe, expect, it } from 'vitest'
+import * as fc from 'fast-check'
 
-import { normalizePath } from '../../src/core/path.ts'
+import { normalizePath } from '../../src/native/core.ts'
 import { legacy } from '../support/legacy.ts'
 
 const { normalizeProtocolPath } = await legacy<{
   normalizeProtocolPath: (value: string) => string
 }>('protocol/paths.js')
 
-const segment = Arbitrary.schema(
-  Schema.Literals(['', '.', '..', 'src', 'a.ts', 'c:', 'x', '...']),
-)
-const separator = Arbitrary.schema(Schema.Literals(['/', '\\']))
-const rawPath = Arbitrary.array(Arbitrary.all([segment, separator]), {
-  maxLength: 6,
-}).pipe(
-  Arbitrary.map((parts) =>
-    parts.map(([name, slash]) => `${name}${slash}`).join(''),
-  ),
-)
+const segment = fc.constantFrom('', '.', '..', 'src', 'a.ts', 'c:', 'x', '...')
+const separator = fc.constantFrom('/', '\\')
+const rawPath = fc
+  .array(fc.tuple(segment, separator), { maxLength: 6 })
+  .map((parts) => parts.map(([name, slash]) => name + slash).join(''))
 
 function accepted(value: string): string | undefined {
   const result = normalizePath(value)
@@ -92,24 +85,24 @@ describe('normalizePath', () => {
     expect(normalizePath(value)).toEqual({ _tag: 'Rejected', reason })
   })
 
-  it.prop(
-    'is idempotent and keeps only real segments',
-    [rawPath],
-    ([value]) => {
-      const path = accepted(value)
-      if (path === undefined) return
-      expect(accepted(path)).toBe(path)
-      for (const part of path.split('/')) {
-        expect(['', '.', '..']).not.toContain(part)
-      }
-    },
-  )
+  it('is idempotent and keeps only real segments', () => {
+    fc.assert(
+      fc.property(rawPath, (value) => {
+        const path = accepted(value)
+        if (path === undefined) return
+        expect(accepted(path)).toBe(path)
+        for (const part of path.split('/')) {
+          expect(['', '.', '..']).not.toContain(part)
+        }
+      }),
+    )
+  })
 
-  it.prop(
-    'agrees with 1.x except for trailing slashes',
-    [rawPath],
-    ([value]) => {
-      expect(accepted(value)).toBe(legacyAccepted(value))
-    },
-  )
+  it('agrees with 1.x except for trailing slashes', () => {
+    fc.assert(
+      fc.property(rawPath, (value) => {
+        expect(accepted(value)).toBe(legacyAccepted(value))
+      }),
+    )
+  })
 })

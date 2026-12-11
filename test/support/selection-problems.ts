@@ -1,9 +1,5 @@
-import type {
-  Selection,
-  SelectionGroup,
-  SelectionItem,
-  SelectionProblem,
-} from '../../src/core/select.ts'
+import type { select } from '../../src/native/core.ts'
+import type { SelectionGroup, SelectionItem } from '../../src/core/select.ts'
 
 /** The Lean model's JSON encoding of a problem (proofs/Tia/Model.lean). */
 export interface ModelProblem {
@@ -93,7 +89,7 @@ export function generateProblems(seed: number, count: number): ModelProblem[] {
   })
 }
 
-export function fromModel(problem: ModelProblem): SelectionProblem {
+export function fromModel(problem: ModelProblem): Parameters<typeof select>[0] {
   return {
     changes: problem.changes,
     groups: problem.groups.map((group): SelectionGroup => ({
@@ -103,14 +99,16 @@ export function fromModel(problem: ModelProblem): SelectionProblem {
     items: problem.items.map((item): SelectionItem => item),
     known: problem.known,
     onUnknown: problem.onUnknown,
-    structural: new Map(
+    structural: Object.fromEntries(
       problem.structural.map((path) => [path, 'invalidator']),
     ),
   }
 }
 
 /** Compares as sets: the model returns closure order, the kernel code-unit order. */
-export function toModelSelection(selection: Selection): ModelSelection {
+export function toModelSelection(
+  selection: ReturnType<typeof select>,
+): ModelSelection {
   if (selection._tag === 'Full') {
     return { full: { because: selection.cause.path } }
   }

@@ -3,6 +3,7 @@ import type { Instrumenter } from 'istanbul-lib-instrument'
 import type { TiaRuntimeGraphPartition } from '../../core/runtime.ts'
 import { CoverageTemplates } from '../shared/coverage-templates.ts'
 import type { TiaCoverageRuntime } from '../../core/coverage.ts'
+import type { RunTelemetry } from '../../native/observe.ts'
 import type { CoreRun } from '../../native/core.ts'
 import { coverageRuntime, type NormalizedOptions } from './options.ts'
 
@@ -31,6 +32,7 @@ export interface TiaRuntime {
   /** The planned run, once the plugin has planned it. */
   run: CoreRun | null
   structuralFiles: string[]
+  telemetry?: RunTelemetry
 }
 
 export function initialRuntime(

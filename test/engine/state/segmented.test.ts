@@ -1,24 +1,69 @@
 import { createHash } from 'node:crypto'
-import { readdirSync } from 'node:fs'
-import { join } from 'node:path'
-
-import * as Effect from 'effect/Effect'
-import * as FileSystem from 'effect/FileSystem'
-import { expect, layer } from '@effect/vitest'
-
-import type { TiaRuntimeGraph } from '../../../src/core/runtime.ts'
-import { GraphStore } from '../../../src/engine/ports.ts'
 import {
-  bucketFor,
-  graphDigest,
-  MAX_MANIFEST_BYTES,
-  serializeGraph,
-  TIA_RUNTIME_STORE_BUCKETS,
-  TIA_RUNTIME_STORE_VERSION,
-} from '../../../src/engine/state/segments.ts'
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, test } from 'vitest'
+import type { TiaRuntimeGraph } from '../../../src/core/runtime.ts'
+import {
+  commitRuntimeGraph,
+  commitRuntimeGraphAsync,
+  graphGeneration,
+  purgeRuntimeGraph,
+  readRuntimeGraph,
+  readRuntimeGraphAsync,
+} from '../../../src/native/store.ts'
 import { baseGraph, coverageGraph, largeGraph } from '../support/graphs.ts'
-import { EngineLive, tempDirectory } from '../support/layers.ts'
-import { makeStateFiles } from '../../../src/engine/state/state-files.ts'
+
+const MAX_MANIFEST_BYTES = 1024 * 1024
+const TIA_RUNTIME_STORE_BUCKETS = 64
+const TIA_RUNTIME_STORE_VERSION = 4
+const bucketFor = (key: string) =>
+  createHash('sha256').update(key).digest()[0]! % 64
+const dirs: string[] = []
+function tempDirectory(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  dirs.push(dir)
+  return dir
+}
+afterEach(() => {
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { recursive: true, force: true })
+})
+const fs = {
+  readFileString: (path: string) => readFileSync(path, 'utf8'),
+  writeFileString: writeFileSync,
+  readDirectory: readdirSync,
+  stat: statSync,
+  remove: rmSync,
+  makeDirectory: mkdirSync,
+  exists: existsSync,
+  utimes: utimesSync,
+  copy: (from: string, to: string) => cpSync(from, to, { recursive: true }),
+}
+const store = {
+  commit: commitRuntimeGraph,
+  read: readRuntimeGraph,
+  purge: purgeRuntimeGraph,
+}
+function capture(run: () => unknown): Error {
+  try {
+    run()
+  } catch (error) {
+    return error as Error
+  }
+  throw new Error('Expected operation to fail')
+}
 
 type Domain =
   | 'collectionCoverage'
@@ -43,28 +88,10 @@ interface Manifest {
 }
 
 const write = (cacheDir: string, graph: TiaRuntimeGraph) =>
-  Effect.gen(function* () {
-    const store = yield* GraphStore
-    return yield* store.commit(cacheDir, {
-      expected: null,
-      expectedDigest: null,
-      graph,
-    })
-  })
-
-const readGraph = (cacheDir: string) =>
-  Effect.map(
-    Effect.flatMap(GraphStore, (store) => store.read(cacheDir)),
-    (stored) => stored.graph,
-  )
-
+  store.commit(cacheDir, { expected: null, expectedDigest: null, graph })
+const readGraph = (cacheDir: string) => store.read(cacheDir).graph
 const manifestOf = (cacheDir: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    return JSON.parse(
-      yield* fs.readFileString(join(cacheDir, 'state.json')),
-    ) as Manifest
-  })
+  JSON.parse(fs.readFileString(join(cacheDir, 'state.json'))) as Manifest
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 
@@ -72,803 +99,705 @@ const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 const rewriteManifest = (
   cacheDir: string,
   edit: (manifest: Manifest) => void,
-) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const manifest = yield* manifestOf(cacheDir)
-    edit(manifest)
-    manifest.generation = sha(
-      JSON.stringify({
-        metadata: manifest.metadata,
-        segments: manifest.segments,
-      }),
-    )
-    yield* fs.writeFileString(
-      join(cacheDir, 'state.json'),
-      JSON.stringify(manifest),
-    )
+) => {
+  const manifest = manifestOf(cacheDir)
+  edit(manifest)
+  manifest.generation = sha(
+    JSON.stringify({
+      metadata: manifest.metadata,
+      segments: manifest.segments,
+    }),
+  )
+  fs.writeFileString(join(cacheDir, 'state.json'), JSON.stringify(manifest))
+}
+
+describe('segmented runtime state', () => {
+  test('yields to the event loop while reading many buckets', async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), 'tia-seg-'))
+    try {
+      const graph = largeGraph(1_000)
+      commitRuntimeGraph(cacheDir, {
+        expected: null,
+        expectedDigest: null,
+        graph,
+      })
+      let finished = false
+      let observed = false
+      setImmediate(() => {
+        observed = !finished
+      })
+      const stored = await readRuntimeGraphAsync(cacheDir)
+      finished = true
+      expect(observed).toBe(true)
+      expect(stored.graph).toEqual(graph)
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true })
+    }
   })
 
-layer(EngineLive, { excludeTestServices: true })(
-  'segmented runtime state',
-  (it) => {
-    it.effect('yields to the event loop while reading many buckets', () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const cacheDir = yield* tempDirectory('tia-seg-')
-        const graph = largeGraph(1_000)
-        yield* write(cacheDir, graph)
-        let finished = false
-        let observed = false
-        const observingFs: FileSystem.FileSystem = {
-          ...fs,
-          stat: (path) =>
-            fs.stat(path).pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  setImmediate(() => {
-                    observed = !finished
-                  })
-                }),
-              ),
-            ),
-        }
-        const stored = yield* makeStateFiles(observingFs).read(cacheDir)
-        finished = true
-        expect(observed).toBe(true)
-        expect(stored.graph).toEqual(graph)
-      }),
-    )
+  test('preserves special graph keys through async store calls', async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), 'tia-seg-'))
+    try {
+      const graph = baseGraph()
+      Object.defineProperty(graph.edges, '__proto__', {
+        value: ['src/a.ts'],
+        enumerable: true,
+      })
+      await commitRuntimeGraphAsync(cacheDir, {
+        expected: null,
+        expectedDigest: null,
+        graph,
+      })
+      const stored = await readRuntimeGraphAsync(cacheDir)
+      expect(Object.hasOwn(stored.graph!.edges, '__proto__')).toBe(true)
+      expect(stored.graph!.edges['__proto__']).toEqual(['src/a.ts'])
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true })
+    }
+  })
 
-    it.effect(
-      'never reads a manifest past its limit, even one swapped in after the check',
-      () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem
-          const cacheDir = yield* tempDirectory('tia-seg-')
-          const other = yield* tempDirectory('tia-seg-')
-          yield* write(cacheDir, largeGraph(1))
-          yield* write(other, largeGraph(2))
-          const otherGeneration =
-            yield* makeStateFiles(fs).readGeneration(other)
-          // Valid JSON, the other store's manifest, padded past the limit.
-          const oversized = `${yield* fs.readFileString(join(other, 'state.json'))}${' '.repeat(MAX_MANIFEST_BYTES)}`
-          let swapped = false
-          const swapping: FileSystem.FileSystem = {
-            ...fs,
-            stat: (path) =>
-              fs.stat(path).pipe(
-                Effect.tap(() =>
-                  swapped || !path.endsWith('state.json')
-                    ? Effect.void
-                    : fs.writeFileString(path, oversized).pipe(
-                        Effect.andThen(
-                          Effect.sync(() => {
-                            swapped = true
-                          }),
-                        ),
-                      ),
-                ),
-              ),
-          }
-          const generation =
-            yield* makeStateFiles(swapping).readGeneration(cacheDir)
-          expect(swapped).toBe(true)
-          expect(otherGeneration).not.toBeNull()
-          expect(generation).not.toBe(otherGeneration)
-        }),
-    )
+  test('never reads a manifest past its limit', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    const other = tempDirectory('tia-seg-')
+    write(cacheDir, largeGraph(1))
+    write(other, largeGraph(2))
+    const otherGeneration = manifestOf(other).generation
+    const oversized = `${fs.readFileString(join(other, 'state.json'))}${' '.repeat(MAX_MANIFEST_BYTES)}`
+    fs.writeFileString(join(cacheDir, 'state.json'), oversized)
+    expect(otherGeneration).not.toBeNull()
+    expect(store.read(cacheDir).digest).not.toBe(otherGeneration)
+    expect(readGraph(cacheDir)).toBeNull()
+  })
 
-    it.effect('yields to the event loop while storing many buckets', () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const cacheDir = yield* tempDirectory('tia-seg-')
-        const graph = largeGraph(1_000)
-        const total = [...serializeGraph(graph)].length
-        const directory = join(cacheDir, 'objects')
-        yield* fs.makeDirectory(directory, { recursive: true })
-        let finished = false
-        let sawPartial = false
-        const observe = () => {
-          if (finished) return
-          const count = readdirSync(directory).length
-          if (count > 0 && count < total) sawPartial = true
-          setImmediate(observe)
-        }
+  test('yields to the event loop while storing many buckets', async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), 'tia-seg-'))
+    try {
+      const graph = largeGraph(1_000)
+      const total = [graph.edges, graph.results, graph.testEdges].reduce(
+        (count, records) =>
+          count + new Set(Object.keys(records).map(bucketFor)).size,
+        0,
+      )
+      const directory = join(cacheDir, 'objects')
+      mkdirSync(directory, { recursive: true })
+      let finished = false
+      let sawPartial = false
+      const observe = () => {
+        if (finished) return
+        const count = readdirSync(directory).length
+        if (count > 0 && count < total) sawPartial = true
         setImmediate(observe)
-        yield* makeStateFiles(fs)
-          .write(cacheDir, graph, null)
-          .pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                finished = true
-              }),
-            ),
-          )
-        expect(sawPartial).toBe(true)
-        expect(yield* readGraph(cacheDir)).toEqual(graph)
-      }),
-    )
-
-    it.effect(
-      'persists a large graph behind a bounded atomic manifest',
-      () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem
-          const cacheDir = yield* tempDirectory('tia-seg-')
-          const graph = largeGraph(25_000)
-          yield* write(cacheDir, graph)
-          const manifest = yield* manifestOf(cacheDir)
-          expect(manifest).toMatchObject({
-            format: 'tiacore-runtime-state',
-            generation: expect.stringMatching(/^[a-f0-9]{64}$/u),
-            version: TIA_RUNTIME_STORE_VERSION,
-          })
-          expect(
-            Number((yield* fs.stat(join(cacheDir, 'state.json'))).size),
-          ).toBeLessThan(1024 * 1024)
-          expect(
-            (yield* fs.readDirectory(join(cacheDir, 'objects'))).length,
-          ).toBeLessThanOrEqual(7 * TIA_RUNTIME_STORE_BUCKETS)
-          expect(yield* readGraph(cacheDir)).toEqual(graph)
-        }),
-      60_000,
-    )
-
-    it.effect(
-      'keeps a huge dirty working tree out of the manifest',
-      () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem
-          const cacheDir = yield* tempDirectory('tia-seg-')
-          const graph = baseGraph()
-          for (let index = 0; index < 60_000; index += 1) {
-            graph.baseline.workingTree[
-              `generated/directory-${index % 97}/file-${index}.ts`
-            ] = sha(String(index))
-          }
-          const result = yield* write(cacheDir, graph)
-          expect(result.status).toBe('committed')
-          expect(
-            Number((yield* fs.stat(join(cacheDir, 'state.json'))).size),
-          ).toBeLessThan(100 * 1024)
-          const manifest = yield* manifestOf(cacheDir)
-          expect(manifest.metadata.baseline).toEqual({ sha: 'old' })
-          expect(manifest.segments.workingTree.length).toBeGreaterThan(1)
-          expect(yield* readGraph(cacheDir)).toEqual(graph)
-        }),
-      60_000,
-    )
-
-    it.effect(
-      'lays out metadata, seven-plus-one domains and sorted buckets',
-      () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem
-          const cacheDir = yield* tempDirectory('tia-seg-')
-          const empty = baseGraph({
-            edges: {},
-            results: {},
-            testEdges: {},
-            baseline: { sha: 'x', source: 'git', workingTree: {} },
-          })
-          yield* write(cacheDir, empty)
-          expect(Object.keys(yield* manifestOf(cacheDir))).toEqual([
-            'format',
-            'generation',
-            'metadata',
-            'segments',
-            'version',
-          ])
-          const manifest = yield* manifestOf(cacheDir)
-          expect(Object.keys(manifest.segments)).toEqual([
-            'collectionCoverage',
-            'collectionFiles',
-            'coverageMaps',
-            'edges',
-            'results',
-            'testCoverage',
-            'testEdges',
-            'workingTree',
-          ])
-          expect(Object.values(manifest.segments).flat()).toEqual([])
-          expect(yield* fs.readDirectory(join(cacheDir, 'objects'))).toEqual([])
-          expect(Object.keys(manifest.metadata)).toEqual(
-            Object.keys(manifest.metadata).sort(),
-          )
-          expect(manifest.metadata.baseline).toEqual({
-            sha: 'x',
-            source: 'git',
-          })
-
-          const filledDir = yield* tempDirectory('tia-seg-')
-          yield* write(filledDir, largeGraph(500))
-          const filled = yield* manifestOf(filledDir)
-          for (const references of Object.values(filled.segments)) {
-            const buckets = references.map((reference) => reference.bucket)
-            expect(buckets).toEqual([...buckets].sort((a, b) => a - b))
-          }
-          const text = yield* fs.readFileString(
-            join(
-              filledDir,
-              'objects',
-              `${filled.segments.results[0]!.sha256}.json`,
-            ),
-          )
-          expect(text.endsWith('}\n')).toBe(true)
-          expect(Object.keys(JSON.parse(text))).toEqual([
-            'bucket',
-            'domain',
-            'records',
-            'version',
-          ])
-          expect(sha(text)).toBe(filled.segments.results[0]!.sha256)
-        }),
-    )
-
-    it.effect('assigns buckets by sha256 of the key modulo 64', () =>
-      Effect.sync(() => {
-        expect(TIA_RUNTIME_STORE_BUCKETS).toBe(64)
-        for (const key of ['a', 'case-000001', 'test/a.test.ts', 'é', '']) {
-          expect(bucketFor(key)).toBe(
-            createHash('sha256').update(key).digest()[0]! % 64,
-          )
-        }
-      }),
-    )
-
-    it.effect('reuses unchanged content-addressed buckets across commits', () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const cacheDir = yield* tempDirectory('tia-seg-')
-        const graph = largeGraph(1_000)
-        yield* write(cacheDir, graph)
-        const before = new Set(
-          yield* fs.readDirectory(join(cacheDir, 'objects')),
-        )
-        const store = yield* GraphStore
-        const stored = yield* store.read(cacheDir)
-
-        const next = structuredClone(graph)
-        next.results['case-000000']!.state = 'failed'
-        next.updatedAt = new Date(1).toISOString()
-        yield* store.commit(cacheDir, {
-          expected: stored.graph,
-          expectedDigest: stored.digest,
-          graph: next,
+      }
+      setImmediate(observe)
+      try {
+        await commitRuntimeGraphAsync(cacheDir, {
+          expected: null,
+          expectedDigest: null,
+          graph,
         })
-        const after = new Set(
-          yield* fs.readDirectory(join(cacheDir, 'objects')),
-        )
-        const reused = [...before].filter((file) => after.has(file))
-        expect(reused.length / before.size).toBeGreaterThan(0.95)
-        expect(after.size).toBe(before.size + 1)
-        expect(
-          (yield* readGraph(cacheDir))?.results['case-000000']?.state,
-        ).toBe('failed')
-      }),
-    )
+      } finally {
+        finished = true
+      }
+      expect(sawPartial).toBe(true)
+      expect((await readRuntimeGraphAsync(cacheDir)).graph).toEqual(graph)
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true })
+    }
+  })
 
-    it.effect('writes nothing new for a baseline-only change', () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const cacheDir = yield* tempDirectory('tia-seg-')
-        const graph = largeGraph(200)
-        yield* write(cacheDir, graph)
-        const before = yield* fs.readDirectory(join(cacheDir, 'objects'))
-        const store = yield* GraphStore
-        const stored = yield* store.read(cacheDir)
-        yield* store.commit(cacheDir, {
-          expected: stored.graph,
-          expectedDigest: stored.digest,
-          graph: { ...graph, baseline: { ...graph.baseline, sha: 'moved' } },
-        })
-        expect(yield* fs.readDirectory(join(cacheDir, 'objects'))).toEqual(
-          before,
-        )
-      }),
+  test('persists a large graph behind a bounded atomic manifest', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    const graph = largeGraph(25_000)
+    write(cacheDir, graph)
+    const manifest = manifestOf(cacheDir)
+    expect(manifest).toMatchObject({
+      format: 'tiacore-runtime-state',
+      generation: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      version: TIA_RUNTIME_STORE_VERSION,
+    })
+    expect(Number(fs.stat(join(cacheDir, 'state.json')).size)).toBeLessThan(
+      1024 * 1024,
     )
+    expect(
+      fs.readDirectory(join(cacheDir, 'objects')).length,
+    ).toBeLessThanOrEqual(7 * TIA_RUNTIME_STORE_BUCKETS)
+    expect(readGraph(cacheDir)).toEqual(graph)
+  }, 60_000)
 
-    it.effect('replaces a corrupt object of the same name', () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const cacheDir = yield* tempDirectory('tia-seg-')
-        const graph = largeGraph(20)
-        yield* write(cacheDir, graph)
-        const reference = (yield* manifestOf(cacheDir)).segments.results[0]!
-        const object = join(cacheDir, 'objects', `${reference.sha256}.json`)
-        const original = yield* fs.readFileString(object)
-        yield* fs.writeFileString(object, 'x'.repeat(original.length))
-        expect(yield* readGraph(cacheDir)).toBeNull()
-        yield* write(cacheDir, graph)
-        expect(yield* fs.readFileString(object)).toBe(original)
-        expect(yield* readGraph(cacheDir)).toEqual(graph)
-      }),
+  test('keeps a huge dirty working tree out of the manifest', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    const graph = baseGraph()
+    for (let index = 0; index < 60_000; index += 1) {
+      graph.baseline.workingTree[
+        `generated/directory-${index % 97}/file-${index}.ts`
+      ] = sha(String(index))
+    }
+    const result = write(cacheDir, graph)
+    expect(result.status).toBe('committed')
+    expect(Number(fs.stat(join(cacheDir, 'state.json')).size)).toBeLessThan(
+      100 * 1024,
     )
+    const manifest = manifestOf(cacheDir)
+    expect(manifest.metadata.baseline).toEqual({ sha: 'old' })
+    expect(manifest.segments.workingTree.length).toBeGreaterThan(1)
+    expect(readGraph(cacheDir)).toEqual(graph)
+  }, 60_000)
 
-    it.effect('fails closed when a referenced object is corrupted', () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const cacheDir = yield* tempDirectory('tia-seg-')
-        yield* write(cacheDir, largeGraph(10))
-        const reference = Object.values(
-          (yield* manifestOf(cacheDir)).segments,
-        ).flat()[0]!
-        yield* fs.writeFileString(
+  test('lays out metadata, seven-plus-one domains and sorted buckets', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    const empty = baseGraph({
+      edges: {},
+      results: {},
+      testEdges: {},
+      baseline: { sha: 'x', source: 'git', workingTree: {} },
+    })
+    write(cacheDir, empty)
+    expect(Object.keys(manifestOf(cacheDir))).toEqual([
+      'format',
+      'generation',
+      'metadata',
+      'segments',
+      'version',
+    ])
+    const manifest = manifestOf(cacheDir)
+    expect(Object.keys(manifest.segments)).toEqual([
+      'collectionCoverage',
+      'collectionFiles',
+      'coverageMaps',
+      'edges',
+      'results',
+      'testCoverage',
+      'testEdges',
+      'workingTree',
+    ])
+    expect(Object.values(manifest.segments).flat()).toEqual([])
+    expect(fs.readDirectory(join(cacheDir, 'objects'))).toEqual([])
+    expect(Object.keys(manifest.metadata)).toEqual(
+      Object.keys(manifest.metadata).sort(),
+    )
+    expect(manifest.metadata.baseline).toEqual({
+      sha: 'x',
+      source: 'git',
+    })
+
+    const filledDir = tempDirectory('tia-seg-')
+    write(filledDir, largeGraph(500))
+    const filled = manifestOf(filledDir)
+    for (const references of Object.values(filled.segments)) {
+      const buckets = references.map((reference) => reference.bucket)
+      expect(buckets).toEqual([...buckets].sort((a, b) => a - b))
+    }
+    const text = fs.readFileString(
+      join(filledDir, 'objects', `${filled.segments.results[0]!.sha256}.json`),
+    )
+    expect(text.endsWith('}\n')).toBe(true)
+    expect(Object.keys(JSON.parse(text))).toEqual([
+      'bucket',
+      'domain',
+      'records',
+      'version',
+    ])
+    expect(sha(text)).toBe(filled.segments.results[0]!.sha256)
+  })
+
+  test('assigns buckets by sha256 of the key modulo 64', () => {
+    expect(TIA_RUNTIME_STORE_BUCKETS).toBe(64)
+    const graph = baseGraph({ edges: {}, results: {}, testEdges: {} })
+    const keys = ['a', 'case-000001', 'test/a.test.ts', 'é', '']
+    for (const key of keys) graph.edges[key] = [key]
+    const cacheDir = tempDirectory('tia-seg-')
+    write(cacheDir, graph)
+    const references = manifestOf(cacheDir).segments.edges
+    for (const reference of references) {
+      const object = JSON.parse(
+        fs.readFileString(
           join(cacheDir, 'objects', `${reference.sha256}.json`),
-          '{"corrupt":true}\n',
-        )
-        expect(yield* readGraph(cacheDir)).toBeNull()
-      }),
-    )
+        ),
+      ) as { records: Record<string, unknown> }
+      for (const key of Object.keys(object.records))
+        expect(reference.bucket).toBe(bucketFor(key))
+    }
+    expect(references.length).toBe(new Set(keys.map(bucketFor)).size)
+    expect(readGraph(cacheDir)?.edges).toEqual(graph.edges)
+  })
 
-    it.effect(
-      'fails closed when an object is missing, truncated or mismatched',
-      () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem
-          const graph = largeGraph(10)
-          const cases: Array<
-            (
-              object: string,
-              text: string,
-            ) => Effect.Effect<void, unknown, FileSystem.FileSystem>
-          > = [
-            (object) => fs.remove(object),
-            (object, text) => fs.writeFileString(object, text.slice(0, -5)),
-            (object, text) =>
-              fs.writeFileString(
-                object,
-                text.replace('"bucket":', '"bucket" :'),
-              ),
-          ]
-          for (const damage of cases) {
-            const cacheDir = yield* tempDirectory('tia-seg-')
-            yield* write(cacheDir, graph)
-            const reference = (yield* manifestOf(cacheDir)).segments.edges[0]!
-            const object = join(cacheDir, 'objects', `${reference.sha256}.json`)
-            yield* damage(object, yield* fs.readFileString(object))
-            expect(yield* readGraph(cacheDir)).toBeNull()
-          }
-        }),
-    )
+  test('reuses unchanged content-addressed buckets across commits', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    const graph = largeGraph(1_000)
+    write(cacheDir, graph)
+    const before = new Set(fs.readDirectory(join(cacheDir, 'objects')))
+    const stored = store.read(cacheDir)
 
-    it.effect(
-      'rejects a record that hashes to another bucket or repeats across buckets',
-      () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem
-          const cacheDir = yield* tempDirectory('tia-seg-')
-          yield* write(cacheDir, largeGraph(40))
-          const manifest = yield* manifestOf(cacheDir)
-          const [first, second] = manifest.segments.edges
-          const object = (reference: { sha256: string }) =>
-            join(cacheDir, 'objects', `${reference.sha256}.json`)
-          const stolen = JSON.parse(
-            yield* fs.readFileString(object(first!)),
-          ) as {
-            records: Record<string, unknown>
-          }
-          const victim = JSON.parse(
-            yield* fs.readFileString(object(second!)),
-          ) as {
-            records: Record<string, unknown>
-            bucket: number
-            domain: string
-            version: number
-          }
-          Object.assign(victim.records, stolen.records)
-          const body = `${JSON.stringify(victim)}\n`
-          yield* fs.writeFileString(
-            join(cacheDir, 'objects', `${sha(body)}.json`),
-            body,
-          )
-          yield* rewriteManifest(cacheDir, (edited) => {
-            edited.segments.edges[1] = {
-              bucket: second!.bucket,
-              bytes: Buffer.byteLength(body),
-              entries: Object.keys(victim.records).length,
-              sha256: sha(body),
-            }
-          })
-          expect(yield* readGraph(cacheDir)).toBeNull()
-        }),
-    )
+    const next = structuredClone(graph)
+    next.results['case-000000']!.state = 'failed'
+    next.updatedAt = new Date(1).toISOString()
+    store.commit(cacheDir, {
+      expected: stored.graph,
+      expectedDigest: stored.digest,
+      graph: next,
+    })
+    const after = new Set(fs.readDirectory(join(cacheDir, 'objects')))
+    const reused = [...before].filter((file) => after.has(file))
+    expect(reused.length / before.size).toBeGreaterThan(0.95)
+    expect(after.size).toBe(before.size + 1)
+    expect(readGraph(cacheDir)?.results['case-000000']?.state).toBe('failed')
+  })
 
-    it.effect('rejects tampered, retyped and malformed manifests', () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const graph = largeGraph(30)
-        const damage: Array<(manifest: Manifest) => void> = [
-          (m) => {
-            m.version = 2
-          },
-          (m) => {
-            m.format = 'other'
-          },
-          (m) => {
-            m.segments.edges[0]!.bucket = 64
-          },
-          (m) => {
-            m.segments.edges[0]!.bucket = -1
-          },
-          (m) => {
-            m.segments.edges[0]!.bytes = 0
-          },
-          (m) => {
-            m.segments.edges[0]!.bytes = 20 * 1024 * 1024 + 1
-          },
-          (m) => {
-            m.segments.edges[0]!.entries = 0
-          },
-          (m) => {
-            m.segments.edges[0]!.sha256 = 'ABC'
-          },
-          (m) => {
-            m.segments.edges.push({ ...m.segments.edges[0]! })
-          },
-          (m) => {
-            delete (m.segments as Record<string, unknown>).workingTree
-          },
-          (m) => {
-            m.segments.results = {} as never
-          },
-        ]
-        for (const edit of damage) {
-          const cacheDir = yield* tempDirectory('tia-seg-')
-          yield* write(cacheDir, graph)
-          yield* rewriteManifest(cacheDir, edit)
-          expect(yield* readGraph(cacheDir)).toBeNull()
+  test('writes nothing new for a baseline-only change', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    const graph = largeGraph(200)
+    write(cacheDir, graph)
+    const before = fs.readDirectory(join(cacheDir, 'objects'))
+    const stored = store.read(cacheDir)
+    store.commit(cacheDir, {
+      expected: stored.graph,
+      expectedDigest: stored.digest,
+      graph: { ...graph, baseline: { ...graph.baseline, sha: 'moved' } },
+    })
+    expect(fs.readDirectory(join(cacheDir, 'objects'))).toEqual(before)
+  })
+
+  test('replaces a corrupt object of the same name', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    const graph = largeGraph(20)
+    write(cacheDir, graph)
+    const reference = manifestOf(cacheDir).segments.results[0]!
+    const object = join(cacheDir, 'objects', `${reference.sha256}.json`)
+    const original = fs.readFileString(object)
+    fs.writeFileString(object, 'x'.repeat(original.length))
+    expect(readGraph(cacheDir)).toBeNull()
+    write(cacheDir, graph)
+    expect(fs.readFileString(object)).toBe(original)
+    expect(readGraph(cacheDir)).toEqual(graph)
+  })
+
+  test('fails closed when a referenced object is corrupted', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    write(cacheDir, largeGraph(10))
+    const reference = Object.values(manifestOf(cacheDir).segments).flat()[0]!
+    fs.writeFileString(
+      join(cacheDir, 'objects', `${reference.sha256}.json`),
+      '{"corrupt":true}\n',
+    )
+    expect(readGraph(cacheDir)).toBeNull()
+  })
+
+  test('fails closed when an object is missing, truncated or mismatched', () => {
+    const graph = largeGraph(10)
+    const cases: Array<(object: string, text: string) => void> = [
+      (object) => fs.remove(object),
+      (object, text) => fs.writeFileString(object, text.slice(0, -5)),
+      (object, text) =>
+        fs.writeFileString(object, text.replace('"bucket":', '"bucket" :')),
+    ]
+    for (const damage of cases) {
+      const cacheDir = tempDirectory('tia-seg-')
+      write(cacheDir, graph)
+      const reference = manifestOf(cacheDir).segments.edges[0]!
+      const object = join(cacheDir, 'objects', `${reference.sha256}.json`)
+      damage(object, fs.readFileString(object))
+      expect(readGraph(cacheDir)).toBeNull()
+    }
+  })
+
+  test('rejects a record that hashes to another bucket or repeats across buckets', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    write(cacheDir, largeGraph(40))
+    const manifest = manifestOf(cacheDir)
+    const [first, second] = manifest.segments.edges
+    const object = (reference: { sha256: string }) =>
+      join(cacheDir, 'objects', `${reference.sha256}.json`)
+    const stolen = JSON.parse(fs.readFileString(object(first!))) as {
+      records: Record<string, unknown>
+    }
+    const victim = JSON.parse(fs.readFileString(object(second!))) as {
+      records: Record<string, unknown>
+      bucket: number
+      domain: string
+      version: number
+    }
+    Object.assign(victim.records, stolen.records)
+    const body = `${JSON.stringify(victim)}\n`
+    fs.writeFileString(join(cacheDir, 'objects', `${sha(body)}.json`), body)
+    rewriteManifest(cacheDir, (edited) => {
+      edited.segments.edges[1] = {
+        bucket: second!.bucket,
+        bytes: Buffer.byteLength(body),
+        entries: Object.keys(victim.records).length,
+        sha256: sha(body),
+      }
+    })
+    expect(readGraph(cacheDir)).toBeNull()
+  })
+
+  test('rejects tampered, retyped and malformed manifests', () => {
+    const graph = largeGraph(30)
+    const damage: Array<(manifest: Manifest) => void> = [
+      (m) => {
+        m.version = 2
+      },
+      (m) => {
+        m.format = 'other'
+      },
+      (m) => {
+        m.segments.edges[0]!.bucket = 64
+      },
+      (m) => {
+        m.segments.edges[0]!.bucket = -1
+      },
+      (m) => {
+        m.segments.edges[0]!.bytes = 0
+      },
+      (m) => {
+        m.segments.edges[0]!.bytes = 20 * 1024 * 1024 + 1
+      },
+      (m) => {
+        m.segments.edges[0]!.entries = 0
+      },
+      (m) => {
+        m.segments.edges[0]!.sha256 = 'ABC'
+      },
+      (m) => {
+        m.segments.edges.push({ ...m.segments.edges[0]! })
+      },
+      (m) => {
+        delete (m.segments as Record<string, unknown>).workingTree
+      },
+      (m) => {
+        m.segments.results = {} as never
+      },
+    ]
+    for (const edit of damage) {
+      const cacheDir = tempDirectory('tia-seg-')
+      write(cacheDir, graph)
+      rewriteManifest(cacheDir, edit)
+      expect(readGraph(cacheDir)).toBeNull()
+    }
+    // A hand edit that leaves the generation stale is rejected too.
+    const cacheDir = tempDirectory('tia-seg-')
+    write(cacheDir, graph)
+    const manifest = manifestOf(cacheDir)
+    manifest.metadata.fingerprint = 'tampered'
+    fs.writeFileString(join(cacheDir, 'state.json'), JSON.stringify(manifest))
+    expect(readGraph(cacheDir)).toBeNull()
+  })
+
+  test('reads damaged state.json as no graph, never an error', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    expect(readGraph(cacheDir)).toBeNull()
+    for (const body of [
+      '',
+      '{"schema":3',
+      '[]',
+      'null',
+      'x'.repeat(1024 * 1024 + 1),
+    ]) {
+      fs.writeFileString(join(cacheDir, 'state.json'), body)
+      expect(readGraph(cacheDir)).toBeNull()
+    }
+    fs.remove(join(cacheDir, 'state.json'))
+    fs.makeDirectory(join(cacheDir, 'state.json'))
+    expect(readGraph(cacheDir)).toBeNull()
+  })
+
+  test('stores each coverage map once and identifies graphs by generation', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    const graph = coverageGraph(2_000)
+    write(cacheDir, graph)
+    const manifest = manifestOf(cacheDir)
+    const stored = readGraph(cacheDir)
+    expect(manifest.segments.coverageMaps).toEqual([
+      expect.objectContaining({ entries: 1 }),
+    ])
+    expect(Object.keys(stored?.coverageMaps ?? {})).toEqual(['shared'])
+    expect(stored?.testCoverage).toEqual(graph.testCoverage)
+    expect(graphGeneration(stored!)).toBe(manifest.generation)
+    expect(graphGeneration(graph)).toBe(manifest.generation)
+  })
+
+  test('rejects coverage that names a missing map', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    write(cacheDir, coverageGraph(3))
+    rewriteManifest(cacheDir, (manifest) => {
+      manifest.segments.coverageMaps = []
+    })
+    expect(readGraph(cacheDir)).toBeNull()
+  })
+
+  test('rejects malformed counters, maps and partitions', () => {
+    type RecordEdit = (value: Record<string, unknown>) => void
+    const editRecord = (
+      dir: string,
+      domain: Domain,
+      key: string,
+      edit: RecordEdit,
+    ) => {
+      const manifest = manifestOf(dir)
+      const index = manifest.segments[domain].findIndex(
+        (ref) => ref.bucket === bucketFor(key),
+      )
+      expect(index).toBeGreaterThanOrEqual(0)
+      const ref = manifest.segments[domain][index]!
+      const object = JSON.parse(
+        fs.readFileString(join(dir, 'objects', `${ref.sha256}.json`)),
+      ) as { records: Record<string, Record<string, unknown>> }
+      edit(object.records[key]!)
+      const body = `${JSON.stringify(object)}\n`
+      fs.writeFileString(join(dir, 'objects', `${sha(body)}.json`), body)
+      rewriteManifest(dir, (edited) => {
+        edited.segments[domain][index] = {
+          ...ref,
+          bytes: Buffer.byteLength(body),
+          sha256: sha(body),
         }
-        // A hand edit that leaves the generation stale is rejected too.
-        const cacheDir = yield* tempDirectory('tia-seg-')
-        yield* write(cacheDir, graph)
-        const manifest = yield* manifestOf(cacheDir)
-        manifest.metadata.fingerprint = 'tampered'
-        yield* fs.writeFileString(
-          join(cacheDir, 'state.json'),
-          JSON.stringify(manifest),
-        )
-        expect(yield* readGraph(cacheDir)).toBeNull()
-      }),
+      })
+    }
+    // Verify that rehashed edits can still be loaded before testing invalid values.
+    const controlDir = tempDirectory('tia-seg-')
+    const control = coverageGraph(3)
+    delete control.coverageMaps.unused
+    write(controlDir, control)
+    editRecord(controlDir, 'results', 'case-000000', (record) => {
+      record.fullName = 'changed'
+    })
+    expect(readGraph(controlDir)?.results['case-000000']?.fullName).toBe(
+      'changed',
     )
 
-    it.effect('reads damaged state.json as no graph, never an error', () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const cacheDir = yield* tempDirectory('tia-seg-')
-        expect(yield* readGraph(cacheDir)).toBeNull()
-        for (const body of [
-          '',
-          '{"schema":3',
-          '[]',
-          'null',
-          'x'.repeat(1024 * 1024 + 1),
-        ]) {
-          yield* fs.writeFileString(join(cacheDir, 'state.json'), body)
-          expect(yield* readGraph(cacheDir)).toBeNull()
-        }
-        yield* fs.remove(join(cacheDir, 'state.json'))
-        yield* fs.makeDirectory(join(cacheDir, 'state.json'))
-        expect(yield* readGraph(cacheDir)).toBeNull()
-      }),
-    )
-
-    it.effect(
-      'stores each coverage map once and identifies graphs by generation',
-      () =>
-        Effect.gen(function* () {
-          const cacheDir = yield* tempDirectory('tia-seg-')
-          const graph = coverageGraph(2_000)
-          yield* write(cacheDir, graph)
-          const manifest = yield* manifestOf(cacheDir)
-          const stored = yield* readGraph(cacheDir)
-          expect(manifest.segments.coverageMaps).toEqual([
-            expect.objectContaining({ entries: 1 }),
-          ])
-          expect(Object.keys(stored?.coverageMaps ?? {})).toEqual(['shared'])
-          expect(stored?.testCoverage).toEqual(graph.testCoverage)
-          expect(graphDigest(stored)).toBe(manifest.generation)
-          expect(graphDigest(graph)).toBe(manifest.generation)
+    const bad: Array<(dir: string) => void> = [
+      (dir) =>
+        editRecord(dir, 'testCoverage', 'case-000000', (record) => {
+          ;(record['src/shared.ts'] as Record<string, unknown>).s = { 1: 1.5 }
         }),
-    )
-
-    it.effect('rejects coverage that names a missing map', () =>
-      Effect.gen(function* () {
-        const cacheDir = yield* tempDirectory('tia-seg-')
-        const graph = coverageGraph(3)
-        graph.coverageMaps = {}
-        yield* write(cacheDir, graph)
-        expect(yield* readGraph(cacheDir)).toBeNull()
-      }),
-    )
-
-    it.effect('rejects malformed counters, maps and partitions', () =>
-      Effect.gen(function* () {
-        const bad: Array<(graph: TiaRuntimeGraph) => void> = [
-          (g) => {
-            g.testCoverage['case-000000']!['src/shared.ts']!.s = { 1: 1.5 }
-          },
-          (g) => {
-            g.coverageMaps.shared!.s = { 0: Number.MAX_SAFE_INTEGER + 2 }
-          },
-          (g) => {
-            g.results['case-000000']!.state = 'weird' as never
-          },
-          (g) => {
-            g.partition = { index: 0, total: 2 }
-          },
-          (g) => {
-            g.partition = { index: 3, total: 2 }
-          },
-          (g) => {
-            g.partition = { index: 1.5, total: 2 }
-          },
-          (g) => {
-            g.baseline.source = 'svn' as never
-          },
-          (g) => {
-            g.edges['x'] = [1 as never]
-          },
-        ]
-        for (const damage of bad) {
-          const cacheDir = yield* tempDirectory('tia-seg-')
-          const graph = coverageGraph(3)
-          damage(graph)
-          yield* write(cacheDir, graph)
-          expect(yield* readGraph(cacheDir)).toBeNull()
-        }
-        const cacheDir = yield* tempDirectory('tia-seg-')
-        const good = coverageGraph(3)
-        good.partition = { group: 'g', index: 2, total: 2 }
-        delete good.coverageMaps.unused
-        yield* write(cacheDir, good)
-        expect(yield* readGraph(cacheDir)).toEqual(good)
-      }),
-    )
-
-    it.effect(
-      'rebuilds instead of reading a store written by an older version',
-      () =>
-        Effect.gen(function* () {
-          const cacheDir = yield* tempDirectory('tia-seg-')
-          const graph = coverageGraph(3)
-          yield* write(cacheDir, graph)
-          yield* rewriteManifest(cacheDir, (manifest) => {
-            manifest.version = 3
-          })
-          expect(yield* readGraph(cacheDir)).toBeNull()
-          const store = yield* GraphStore
-          const result = yield* store.commit(cacheDir, {
-            expected: null,
-            expectedDigest: null,
-            graph,
-          })
-          expect(result.status).toBe('committed')
-          expect((yield* readGraph(cacheDir))?.testCoverage).toEqual(
-            graph.testCoverage,
-          )
-          expect(TIA_RUNTIME_STORE_VERSION).toBe(4)
+      (dir) =>
+        editRecord(dir, 'coverageMaps', 'shared', (record) => {
+          record.s = { 0: Number.MAX_SAFE_INTEGER + 2 }
         }),
-    )
-
-    it.effect(
-      'orders records by code unit whatever their insertion order',
-      () =>
-        Effect.gen(function* () {
-          const keys = ['a', 'B', '_', 'é', 'Z', '-', 'a0', 'ä', 'a b', 'A']
-          const forward = baseGraph({ results: {}, edges: {}, testEdges: {} })
-          for (const key of keys) {
-            forward.results[key] = {
-              file: 'f',
-              fullName: key,
-              id: key,
-              state: 'passed',
-            }
-          }
-          const backward = baseGraph({ results: {}, edges: {}, testEdges: {} })
-          for (const key of [...keys].reverse()) {
-            backward.results[key] = {
-              file: 'f',
-              fullName: key,
-              id: key,
-              state: 'passed',
-            }
-          }
-          expect(graphDigest(forward)).toBe(graphDigest(backward))
-          const cacheDir = yield* tempDirectory('tia-seg-')
-          yield* write(cacheDir, backward)
-          const stored = yield* readGraph(cacheDir)
-          expect(Object.keys(stored?.results ?? {})).toEqual(
-            Object.keys(stored?.results ?? {}).sort(),
-          )
-          // Metadata key order is canonical too.
-          const shuffled = {
-            ...baseGraph(),
-            baseline: { workingTree: {}, sha: 'old' },
-          }
-          expect(graphDigest(shuffled)).toBe(graphDigest(baseGraph()))
+      (dir) =>
+        editRecord(dir, 'results', 'case-000000', (record) => {
+          record.state = 'weird'
         }),
-    )
-
-    it.effect(
-      'refuses a segment over the storage limit and keeps the previous state',
-      () =>
-        Effect.gen(function* () {
-          const cacheDir = yield* tempDirectory('tia-seg-')
-          const graph = baseGraph()
-          yield* write(cacheDir, graph)
-          const big = structuredClone(graph)
-          big.results.a!.fullName = 'x'.repeat(21 * 1024 * 1024)
-          const store = yield* GraphStore
-          const stored = yield* store.read(cacheDir)
-          const failure = yield* Effect.flip(
-            store.commit(cacheDir, {
-              expected: stored.graph,
-              expectedDigest: stored.digest,
-              graph: big,
-            }),
-          )
-          expect(failure.message).toMatch(
-            /TIA runtime results segment \d+ exceeds the storage limit/u,
-          )
-          expect(yield* readGraph(cacheDir)).toEqual(graph)
-        }),
-      60_000,
-    )
-
-    it.effect('refuses a manifest over 1 MiB before the rename', () =>
-      Effect.gen(function* () {
-        const cacheDir = yield* tempDirectory('tia-seg-')
-        const graph = baseGraph()
-        yield* write(cacheDir, graph)
-        const bloated: TiaRuntimeGraph & { notes?: string } =
-          structuredClone(graph)
-        bloated.notes = 'n'.repeat(1024 * 1024)
-        const store = yield* GraphStore
-        const stored = yield* store.read(cacheDir)
-        const failure = yield* Effect.flip(
-          store.commit(cacheDir, {
-            expected: stored.graph,
-            expectedDigest: stored.digest,
-            graph: bloated,
+      ...[0, 3, 1.5].map(
+        (index) => (dir: string) =>
+          rewriteManifest(dir, (m) => {
+            m.metadata.partition = { group: 'g', index, total: 2 }
           }),
-        )
-        expect(failure.message).toBe(
-          'TIA runtime state manifest exceeds the storage limit',
-        )
-        expect(yield* readGraph(cacheDir)).toEqual(graph)
-      }),
-    )
-
-    it.effect('writes only the maps coverage records name', () =>
-      Effect.gen(function* () {
-        const cacheDir = yield* tempDirectory('tia-seg-')
-        yield* write(cacheDir, coverageGraph(5))
-        expect(
-          Object.keys((yield* readGraph(cacheDir))?.coverageMaps ?? {}),
-        ).toEqual(['shared'])
-      }),
-    )
-
-    it.effect(
-      'collects unreferenced objects older than 24 h only',
-      () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem
-          const cacheDir = yield* tempDirectory('tia-seg-')
-          const graph = largeGraph(300)
-          yield* write(cacheDir, graph)
-          const objects = join(cacheDir, 'objects')
-          const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000)
-          const names = yield* fs.readDirectory(objects)
-          for (const name of names)
-            yield* fs.utimes(join(objects, name), old, old)
-          const orphanOld = `${'a'.repeat(64)}.json`
-          const orphanYoung = `${'b'.repeat(64)}.json`
-          const unrelated = 'notes.json'
-          for (const name of [orphanOld, orphanYoung, unrelated]) {
-            yield* fs.writeFileString(join(objects, name), '{}')
-          }
-          yield* fs.utimes(join(objects, orphanOld), old, old)
-          yield* fs.utimes(join(objects, unrelated), old, old)
-
-          const next = structuredClone(graph)
-          next.results['case-000000']!.state = 'failed'
-          const store = yield* GraphStore
-          const stored = yield* store.read(cacheDir)
-          yield* store.commit(cacheDir, {
-            expected: stored.graph,
-            expectedDigest: stored.digest,
-            graph: next,
-          })
-          const remaining = new Set(yield* fs.readDirectory(objects))
-          expect(remaining.has(orphanOld)).toBe(false)
-          expect(remaining.has(orphanYoung)).toBe(true)
-          expect(remaining.has(unrelated)).toBe(true)
-          // Reused objects were touched, so the superseded bucket survives a day
-          // after its last reference rather than being deleted at once.
-          const current = new Set(
-            Object.values((yield* manifestOf(cacheDir)).segments)
-              .flat()
-              .map((r) => `${r.sha256}.json`),
-          )
-          for (const name of current) {
-            const info = yield* fs.stat(join(objects, name))
-            expect(
-              Date.now() -
-                info.mtime.pipe((m) =>
-                  m._tag === 'Some' ? m.value.getTime() : 0,
-                ),
-            ).toBeLessThan(60_000)
-          }
-          expect(yield* readGraph(cacheDir)).toEqual(next)
+      ),
+      (dir) =>
+        rewriteManifest(dir, (m) => {
+          ;(m.metadata.baseline as Record<string, unknown>).source = 'svn'
         }),
-      60_000,
-    )
-
-    it.effect(
-      'removes abandoned temporary files at the start of a commit',
-      () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem
-          const cacheDir = yield* tempDirectory('tia-seg-')
-          const graph = baseGraph()
-          yield* write(cacheDir, graph)
-          const leftovers = [
-            join(
-              cacheDir,
-              'state.json.123.00000000-0000-4000-8000-000000000000.tmp',
-            ),
-            join(
-              cacheDir,
-              'objects',
-              `${'c'.repeat(64)}.json.9.00000000-0000-4000-8000-000000000000.tmp`,
-            ),
-          ]
-          for (const file of leftovers)
-            yield* fs.writeFileString(file, '{"incomplete":')
-          yield* fs.writeFileString(join(cacheDir, 'keep.tmp'), 'not ours')
-          const store = yield* GraphStore
-          const stored = yield* store.read(cacheDir)
-          yield* store.commit(cacheDir, {
-            expected: stored.graph,
-            expectedDigest: stored.digest,
-            graph: { ...graph, updatedAt: 'later' },
-          })
-          for (const file of leftovers)
-            expect(yield* fs.exists(file)).toBe(false)
-          expect(yield* fs.exists(join(cacheDir, 'keep.tmp'))).toBe(true)
+      (dir) =>
+        editRecord(dir, 'edges', 'test/suite-000000.test.ts', (record) => {
+          Object.assign(record, { 0: 1 })
         }),
-    )
+    ]
+    for (const damage of bad) {
+      const cacheDir = tempDirectory('tia-seg-')
+      const graph = coverageGraph(3)
+      graph.partition = { group: 'g', index: 2, total: 2 }
+      delete graph.coverageMaps.unused
+      write(cacheDir, graph)
+      rewriteManifest(cacheDir, () => {})
+      expect(readGraph(cacheDir)).toEqual(graph)
+      damage(cacheDir)
+      expect(readGraph(cacheDir)).toBeNull()
+    }
+    const cacheDir = tempDirectory('tia-seg-')
+    const good = coverageGraph(3)
+    good.partition = { group: 'g', index: 2, total: 2 }
+    delete good.coverageMaps.unused
+    write(cacheDir, good)
+    expect(readGraph(cacheDir)).toEqual(good)
+  })
 
-    it.effect('purge removes only state.json', () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const cacheDir = yield* tempDirectory('tia-seg-')
-        yield* write(cacheDir, baseGraph())
-        yield* fs.makeDirectory(join(cacheDir, 'fragments'))
-        const store = yield* GraphStore
-        yield* store.purge(cacheDir)
-        expect(yield* fs.exists(join(cacheDir, 'state.json'))).toBe(false)
-        expect(
-          (yield* fs.readDirectory(join(cacheDir, 'objects'))).length,
-        ).toBeGreaterThan(0)
-        expect(yield* fs.exists(join(cacheDir, 'fragments'))).toBe(true)
+  test('rebuilds instead of reading a store written by an older version', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    const graph = coverageGraph(3)
+    write(cacheDir, graph)
+    rewriteManifest(cacheDir, (manifest) => {
+      manifest.version = 3
+    })
+    expect(readGraph(cacheDir)).toBeNull()
+    const result = store.commit(cacheDir, {
+      expected: null,
+      expectedDigest: null,
+      graph,
+    })
+    expect(result.status).toBe('committed')
+    expect(readGraph(cacheDir)?.testCoverage).toEqual(graph.testCoverage)
+    expect(TIA_RUNTIME_STORE_VERSION).toBe(4)
+  })
+
+  test('orders records by code unit whatever their insertion order', () => {
+    const keys = ['a', 'B', '_', 'é', 'Z', '-', 'a0', 'ä', 'a b', 'A']
+    const forward = baseGraph({ results: {}, edges: {}, testEdges: {} })
+    for (const key of keys) {
+      forward.results[key] = {
+        file: 'f',
+        fullName: key,
+        id: key,
+        state: 'passed',
+      }
+    }
+    const backward = baseGraph({ results: {}, edges: {}, testEdges: {} })
+    for (const key of [...keys].reverse()) {
+      backward.results[key] = {
+        file: 'f',
+        fullName: key,
+        id: key,
+        state: 'passed',
+      }
+    }
+    expect(graphGeneration(forward)).toBe(graphGeneration(backward))
+    const cacheDir = tempDirectory('tia-seg-')
+    write(cacheDir, backward)
+    const stored = readGraph(cacheDir)
+    expect(Object.keys(stored?.results ?? {})).toEqual(
+      Object.keys(stored?.results ?? {}).sort(),
+    )
+    // Metadata key order is canonical too.
+    const shuffled = {
+      ...baseGraph(),
+      baseline: { workingTree: {}, sha: 'old' },
+    }
+    expect(graphGeneration(shuffled)).toBe(graphGeneration(baseGraph()))
+  })
+
+  test('refuses a segment over the storage limit and keeps the previous state', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    const graph = baseGraph()
+    write(cacheDir, graph)
+    const big = structuredClone(graph)
+    big.results.a!.fullName = 'x'.repeat(21 * 1024 * 1024)
+    const stored = store.read(cacheDir)
+    const failure = capture(() =>
+      store.commit(cacheDir, {
+        expected: stored.graph,
+        expectedDigest: stored.digest,
+        graph: big,
       }),
     )
+    expect(failure.message).toMatch(
+      /TIA runtime results segment \d+ exceeds the storage limit/u,
+    )
+    expect(readGraph(cacheDir)).toEqual(graph)
+  }, 60_000)
 
-    it.effect('a copied store directory stays valid', () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const cacheDir = yield* tempDirectory('tia-seg-')
-        const graph = coverageGraph(20)
-        delete graph.coverageMaps.unused
-        yield* write(cacheDir, graph)
-        const copy = yield* tempDirectory('tia-seg-copy-')
-        yield* fs.copy(cacheDir, join(copy, 'moved'))
-        expect(yield* readGraph(join(copy, 'moved'))).toEqual(graph)
+  test('refuses a manifest over 1 MiB before the rename', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    const graph = baseGraph()
+    write(cacheDir, graph)
+    const bloated = structuredClone(graph)
+    bloated.fingerprint = 'n'.repeat(1024 * 1024)
+    const stored = store.read(cacheDir)
+    const failure = capture(() =>
+      store.commit(cacheDir, {
+        expected: stored.graph,
+        expectedDigest: stored.digest,
+        graph: bloated,
       }),
     )
-  },
-)
+    expect(failure.message).toBe(
+      'TIA runtime state manifest exceeds the storage limit',
+    )
+    expect(readGraph(cacheDir)).toEqual(graph)
+  })
+
+  test('writes only the maps coverage records name', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    write(cacheDir, coverageGraph(5))
+    expect(Object.keys(readGraph(cacheDir)?.coverageMaps ?? {})).toEqual([
+      'shared',
+    ])
+  })
+
+  test('collects unreferenced objects older than 24 h only', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    const graph = largeGraph(300)
+    write(cacheDir, graph)
+    const objects = join(cacheDir, 'objects')
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000)
+    const names = fs.readDirectory(objects)
+    for (const name of names) fs.utimes(join(objects, name), old, old)
+    const orphanOld = `${'a'.repeat(64)}.json`
+    const orphanYoung = `${'b'.repeat(64)}.json`
+    const unrelated = 'notes.json'
+    for (const name of [orphanOld, orphanYoung, unrelated]) {
+      fs.writeFileString(join(objects, name), '{}')
+    }
+    fs.utimes(join(objects, orphanOld), old, old)
+    fs.utimes(join(objects, unrelated), old, old)
+
+    const next = structuredClone(graph)
+    next.results['case-000000']!.state = 'failed'
+    const stored = store.read(cacheDir)
+    store.commit(cacheDir, {
+      expected: stored.graph,
+      expectedDigest: stored.digest,
+      graph: next,
+    })
+    const remaining = new Set(fs.readDirectory(objects))
+    expect(remaining.has(orphanOld)).toBe(false)
+    expect(remaining.has(orphanYoung)).toBe(true)
+    expect(remaining.has(unrelated)).toBe(true)
+    // Reused objects were touched, so the superseded bucket survives a day
+    // after its last reference rather than being deleted at once.
+    const current = new Set(
+      Object.values(manifestOf(cacheDir).segments)
+        .flat()
+        .map((r) => `${r.sha256}.json`),
+    )
+    for (const name of current) {
+      const info = fs.stat(join(objects, name))
+      expect(Date.now() - info.mtime.getTime()).toBeLessThan(60_000)
+    }
+    expect(readGraph(cacheDir)).toEqual(next)
+  }, 60_000)
+
+  test('removes abandoned temporary files at the start of a commit', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    const graph = baseGraph()
+    write(cacheDir, graph)
+    const leftovers = [
+      join(cacheDir, 'state.json.123.00000000-0000-4000-8000-000000000000.tmp'),
+      join(
+        cacheDir,
+        'objects',
+        `${'c'.repeat(64)}.json.9.00000000-0000-4000-8000-000000000000.tmp`,
+      ),
+    ]
+    for (const file of leftovers) fs.writeFileString(file, '{"incomplete":')
+    fs.writeFileString(join(cacheDir, 'keep.tmp'), 'not ours')
+    const stored = store.read(cacheDir)
+    store.commit(cacheDir, {
+      expected: stored.graph,
+      expectedDigest: stored.digest,
+      graph: { ...graph, updatedAt: 'later' },
+    })
+    for (const file of leftovers) expect(fs.exists(file)).toBe(false)
+    expect(fs.exists(join(cacheDir, 'keep.tmp'))).toBe(true)
+  })
+
+  test('purge removes only state.json', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    write(cacheDir, baseGraph())
+    fs.makeDirectory(join(cacheDir, 'fragments'))
+    store.purge(cacheDir)
+    expect(fs.exists(join(cacheDir, 'state.json'))).toBe(false)
+    expect(fs.readDirectory(join(cacheDir, 'objects')).length).toBeGreaterThan(
+      0,
+    )
+    expect(fs.exists(join(cacheDir, 'fragments'))).toBe(true)
+  })
+
+  test('a copied store directory stays valid', () => {
+    const cacheDir = tempDirectory('tia-seg-')
+    const graph = coverageGraph(20)
+    delete graph.coverageMaps.unused
+    write(cacheDir, graph)
+    const copy = tempDirectory('tia-seg-copy-')
+    fs.copy(cacheDir, join(copy, 'moved'))
+    expect(readGraph(join(copy, 'moved'))).toEqual(graph)
+  })
+})

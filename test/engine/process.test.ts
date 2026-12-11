@@ -1,16 +1,13 @@
 import { tmpdir } from 'node:os'
 
-import { afterAll, describe, expect, test } from 'vitest'
+import { describe, expect, test } from 'vitest'
 
 import {
   inheritedEnvironment,
   runAttached,
   runProcess,
   type ProcessSpec,
-} from '../../src/engine/process.ts'
-import { disposeHost, runPromise } from '../../src/host/runtime.ts'
-
-afterAll(disposeHost)
+} from '../../src/runners/shared/process.ts'
 
 function node(
   source: string,
@@ -27,7 +24,7 @@ function node(
 }
 
 const run = (source: string, overrides: Partial<ProcessSpec> = {}) =>
-  runPromise(runProcess(node(source, overrides)))
+  runProcess(node(source, overrides))
 
 describe('runProcess outcome', () => {
   test('collects stdout and stderr together and reports the exit code', async () => {
@@ -74,15 +71,13 @@ describe('runProcess outcome', () => {
 
   test('a missing command is a TiaIo failure with the spawn error', async () => {
     await expect(
-      runPromise(
-        runProcess({
-          args: [],
-          command: 'tiacore-no-such-binary',
-          cwd: tmpdir(),
-          env: inheritedEnvironment(),
-          stdio: 'discard',
-        }),
-      ),
+      runProcess({
+        args: [],
+        command: 'tiacore-no-such-binary',
+        cwd: tmpdir(),
+        env: inheritedEnvironment(),
+        stdio: 'discard',
+      }),
     ).rejects.toThrow(/ENOENT/u)
   })
 
@@ -156,26 +151,22 @@ describe.skipIf(process.platform === 'win32')('process groups', () => {
 
 describe('runAttached', () => {
   test('returns the exit status of the command', async () => {
-    const status = await runPromise(
-      runAttached({
-        args: ['-e', 'process.exit(7)'],
-        command: process.execPath,
-        cwd: tmpdir(),
-        env: inheritedEnvironment(),
-      }),
-    )
+    const status = await runAttached({
+      args: ['-e', 'process.exit(7)'],
+      command: process.execPath,
+      cwd: tmpdir(),
+      env: inheritedEnvironment(),
+    })
     expect(status).toBe(7)
   })
 
   test('reports 128 for a command ended by a signal', async () => {
-    const status = await runPromise(
-      runAttached({
-        args: ['-e', "process.kill(process.pid, 'SIGKILL')"],
-        command: process.execPath,
-        cwd: tmpdir(),
-        env: inheritedEnvironment(),
-      }),
-    )
+    const status = await runAttached({
+      args: ['-e', "process.kill(process.pid, 'SIGKILL')"],
+      command: process.execPath,
+      cwd: tmpdir(),
+      env: inheritedEnvironment(),
+    })
     expect(status).toBe(128)
   })
 })

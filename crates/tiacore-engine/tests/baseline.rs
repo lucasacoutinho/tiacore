@@ -223,3 +223,154 @@ fn portable_paths_and_globs_preserve_project_boundaries() {
     )
     .is_match("dir/.secret.ts"));
 }
+
+fn memory_project() -> MemoryProject {
+    MemoryProject {
+        commits: vec![
+            MemoryCommit {
+                sha: "c1".into(),
+                files: [("a.ts".into(), "h1".into()), ("b.ts".into(), "h2".into())].into(),
+            },
+            MemoryCommit {
+                sha: "c2".into(),
+                files: [("a.ts".into(), "h1".into()), ("b.ts".into(), "h3".into())].into(),
+            },
+        ],
+        files: [("a.ts".into(), "h1".into()), ("b.ts".into(), "h3".into())].into(),
+        untracked: vec![],
+    }
+}
+
+fn memory_with(project: MemoryProject) -> MemoryBaselines {
+    MemoryBaselines::new([("/p".into(), project)].into())
+}
+
+#[test]
+fn memory_capture_dirty_deleted_untracked_and_ignored() {
+    let mut project = memory_project();
+    project.files = [
+        ("a.ts".into(), "dirty".into()),
+        ("new.ts".into(), "n1".into()),
+    ]
+    .into();
+    project.untracked = vec!["new.ts".into()];
+    let memory = memory_with(project);
+    let base = memory.capture("/p", &[]).unwrap();
+    assert_eq!(base.sha, "c2");
+    assert_eq!(base.source, Some(BaselineSource::Git));
+    assert_eq!(
+        base.working_tree,
+        [
+            ("a.ts".into(), "dirty".into()),
+            ("b.ts".into(), "<deleted>".into()),
+            ("new.ts".into(), "n1".into())
+        ]
+        .into()
+    );
+    assert_eq!(
+        memory
+            .capture("/p", &["new.ts".into()])
+            .unwrap()
+            .working_tree,
+        [
+            ("a.ts".into(), "dirty".into()),
+            ("b.ts".into(), "<deleted>".into())
+        ]
+        .into()
+    );
+}
+
+#[test]
+fn memory_capture_ignores_transient_build_files() {
+    let mut project = memory_project();
+    project.files.insert("a.ts".into(), "dirty".into());
+    let memory = memory_with(project.clone());
+    let before = memory.capture("/p", &[]).unwrap();
+    let vite = "vitest.config.mts.timestamp-1700000000-abc123.mjs";
+    let bun = "apps/.18c767bfb8edfdfd-00000000.bun-build";
+    project.files.insert(vite.into(), "v1".into());
+    project.files.insert(bun.into(), "b1".into());
+    project.untracked = vec![bun.into(), vite.into()];
+    memory.set_project("/p", project);
+    let during = memory.capture("/p", &[]).unwrap();
+    assert_eq!(during, before);
+    assert_eq!(
+        during.working_tree,
+        [("a.ts".into(), "dirty".into())].into()
+    );
+}
+
+#[test]
+fn memory_changed_since_compares_recorded_tree_and_ignores_paths() {
+    let mut project = memory_project();
+    let memory = memory_with(project.clone());
+    let base = memory.capture("/p", &[]).unwrap();
+    assert!(base.working_tree.is_empty());
+    assert_eq!(memory.changed_since("/p", &base, &[]), Some(vec![]));
+    project.files.insert("a.ts".into(), "edited".into());
+    memory.set_project("/p", project);
+    assert_eq!(
+        memory.changed_since("/p", &base, &[]),
+        Some(vec!["a.ts".into()])
+    );
+    assert_eq!(
+        memory.changed_since("/p", &base, &["a.ts".into()]),
+        Some(vec![])
+    );
+}
+
+#[test]
+fn memory_handles_ancestry_unknown_revisions_and_unavailable_hashes() {
+    let mut project = memory_project();
+    let memory = memory_with(project.clone());
+    let ahead = Baseline {
+        sha: "c2".into(),
+        source: Some(BaselineSource::Git),
+        working_tree: Default::default(),
+    };
+    assert!(memory.is_ancestor("/p", "c1", "c2"));
+    assert!(!memory.is_ancestor("/p", "c2", "c1"));
+    assert!(!memory.is_ancestor("/p", "zz", "c2"));
+    assert!(memory
+        .changed_since(
+            "/p",
+            &Baseline {
+                sha: "zz".into(),
+                ..ahead.clone()
+            },
+            &[]
+        )
+        .is_none());
+    project.files.insert("a.ts".into(), "<unavailable>".into());
+    memory.set_project("/p", project);
+    assert!(memory.capture("/p", &[]).is_none());
+    assert!(memory.changed_since("/p", &ahead, &[]).is_none());
+}
+
+#[test]
+fn memory_project_without_commits_uses_filesystem_baseline() {
+    let project = MemoryProject {
+        files: [
+            ("x.ts".into(), "h".into()),
+            ("vite.config.ts.timestamp-1-a.mjs".into(), "tmp".into()),
+        ]
+        .into(),
+        ..MemoryProject::default()
+    };
+    let memory = MemoryBaselines::new([("/fs".into(), project)].into());
+    assert_eq!(memory.current_sha("/fs"), None);
+    let base = memory.capture("/fs", &[]).unwrap();
+    assert_eq!(base.sha, "");
+    assert_eq!(base.source, Some(BaselineSource::Filesystem));
+    assert_eq!(base.working_tree, [("x.ts".into(), "h".into())].into());
+}
+
+#[test]
+fn memory_missing_root_is_empty_filesystem() {
+    let base = MemoryBaselines::default()
+        .capture("/anywhere", &[])
+        .unwrap();
+    assert_eq!(base.sha, "");
+    assert_eq!(base.source, Some(BaselineSource::Filesystem));
+    assert!(base.working_tree.is_empty());
+}

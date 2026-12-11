@@ -1,5 +1,5 @@
-import { createImpactPlan } from '../../../src/engine/plan/protocol.ts'
-import { parseImpactGraph } from '../../../src/wire/decode.ts'
+import { createImpactPlan } from '../../../src/entries/core.ts'
+import { parseImpactGraph } from '../../../src/native/protocol.ts'
 import { versus } from '../../support/bench-report.ts'
 import { bothVersions, medianOf, timed } from '../../support/bench-run.ts'
 import { legacy } from '../../support/legacy.ts'

@@ -322,6 +322,27 @@ export class TiaReporter implements Reporter {
     unhandledErrors: ReadonlyArray<unknown>,
     reason: TestRunEndReason,
   ): Promise<void> {
+    const telemetry = this.runtime.telemetry
+    try {
+      await this.finishRun(modules, unhandledErrors, reason)
+      telemetry?.finish(
+        reason === 'interrupted'
+          ? 'interrupted'
+          : unhandledErrors.length > 0 || modules.some((module) => !module.ok())
+            ? 'failure'
+            : 'success',
+      )
+    } catch (error) {
+      telemetry?.finish('defect')
+      throw error
+    }
+  }
+
+  private async finishRun(
+    modules: ReadonlyArray<TestModule>,
+    unhandledErrors: ReadonlyArray<unknown>,
+    reason: TestRunEndReason,
+  ): Promise<void> {
     const plan = this.runtime.run?.plan
     if (plan === undefined) return
     if (reason === 'interrupted') {
@@ -347,7 +368,15 @@ export class TiaReporter implements Reporter {
       this.runtime.partition !== null ||
       (await this.recordIncludesEveryConfiguredTestFile(modules))
     const failedRun = modules.some((module) => !module.ok())
-    const shouldReportCoverage = this.commit(recordComplete, failedRun)
+    const span = this.runtime.telemetry?.span('tia.vitest.commit')
+    let shouldReportCoverage: boolean | undefined
+    try {
+      shouldReportCoverage = this.commit(recordComplete, failedRun)
+      span?.('success')
+    } catch (error) {
+      span?.('failure', error)
+      throw error
+    }
     if (shouldReportCoverage === undefined) return
 
     await notifyRunComplete(
@@ -369,7 +398,7 @@ export class TiaReporter implements Reporter {
     const run = runtime.run
     if (run === null) return undefined
     const plan = run.plan
-    const outcome = run.record({
+    const input = {
       complete: runtime.partition === null && recordComplete,
       coverageComplete:
         plan.mode === 'record'
@@ -395,7 +424,16 @@ export class TiaReporter implements Reporter {
       success: !failedRun,
       testCoverage: Object.fromEntries(this.testCoverage),
       testEdges: Object.fromEntries(this.testEdges),
-    })
+    }
+    const span = runtime.telemetry?.span('tia.store.commit')
+    let outcome
+    try {
+      outcome = run.record(input)
+      span?.(outcome.status === 'skipped' ? 'failure' : 'success')
+    } catch (error) {
+      span?.('failure', error)
+      throw error
+    }
     if (outcome.status === 'skipped') {
       this.warn(outcome.reason)
       return undefined

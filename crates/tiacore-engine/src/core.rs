@@ -171,9 +171,16 @@ pub struct TiaCore {
 
 impl TiaCore {
     pub fn new(options: TiaCoreOptions) -> Result<Self, TiaError> {
+        Self::with_environment(options, std::env::vars().collect())
+    }
+
+    pub fn with_environment(
+        options: TiaCoreOptions,
+        env: BTreeMap<String, String>,
+    ) -> Result<Self, TiaError> {
         Self::with_backends(
             options,
-            std::env::vars().collect(),
+            env,
             Box::new(FileGraphStore::new()),
             Box::new(LiveBaselines),
         )

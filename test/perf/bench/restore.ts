@@ -2,17 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import * as NodeServices from '@effect/platform-node/NodeServices'
-import * as Effect from 'effect/Effect'
-import * as Layer from 'effect/Layer'
-import * as ManagedRuntime from 'effect/ManagedRuntime'
-
 import type { RunPlan } from '../../../src/core/runtime.ts'
-import { artifactRestore } from '../../../src/engine/artifacts/restore-step.ts'
-import { BaselinesLive } from '../../../src/engine/baseline/live.ts'
-import { beginRun, type RestoreStep } from '../../../src/engine/lifecycle.ts'
-import { Baselines, GraphStore } from '../../../src/engine/ports.ts'
-import { GraphStoreLive } from '../../../src/engine/state/graph-store.ts'
+import { CoreRun } from '../../../src/native/core.ts'
+import { fingerprintProject } from '../../../src/native/engine.ts'
+import { commitRuntimeGraph } from '../../../src/native/store.ts'
 import { versus } from '../../support/bench-report.ts'
 import {
   LARGE_GRAPH,
@@ -62,19 +55,10 @@ interface Legacy {
   ) => Promise<{ status: string }>
 }
 
-const makeRuntime = () =>
-  ManagedRuntime.make(
-    Layer.mergeAll(GraphStoreLive, BaselinesLive).pipe(
-      Layer.provideMerge(NodeServices.layer),
-    ),
-  )
-
 interface State {
   readonly legacy: Legacy
   /** A project per version, each holding its version's stored graph. */
   readonly roots: { readonly current: string; readonly legacy: string }
-  readonly restore: RestoreStep<Baselines | GraphStore>
-  readonly runtime: ReturnType<typeof makeRuntime>
 }
 
 let state: State | undefined
@@ -102,18 +86,18 @@ function expectLocal(version: string, plan: RunPlan): void {
 async function currentPrepare(inputs: State, restore: boolean) {
   const root = inputs.roots.current
   const timed = await timedAsync(() =>
-    inputs.runtime.runPromise(
-      beginRun({
-        cacheDir: join(root, CACHE),
-        ignoredPrefixes: [CACHE],
-        options: PLAN_OPTIONS,
-        ...(restore ? { restore: inputs.restore } : {}),
-        root,
-        snapshot: { baseline: null, fingerprint: FINGERPRINT },
-      }),
-    ),
+    new CoreRun({
+      ...PLAN_OPTIONS,
+      ...(restore ? { artifacts: SOURCES } : {}),
+      cacheDir: join(root, CACHE),
+      files: [],
+      log: false,
+      runner: 'bench',
+      projectCache: true,
+      root,
+    }).prepare(),
   )
-  expectLocal('2.0', timed.value.plan)
+  expectLocal('3.0', timed.value)
   return timed.ms
 }
 
@@ -172,42 +156,36 @@ export const restore: Workload = {
   async setup() {
     const graph = runtimeGraph(LARGE_GRAPH)
     const stamped = { ...graph, fingerprint: FINGERPRINT }
-    const runtime = makeRuntime()
     const roots = { current: project(), legacy: project() }
     const [store, engine, run] = await Promise.all([
       legacy<Pick<Legacy, 'commitGraph'>>('engine/state/store.js'),
       legacy<Pick<Legacy, 'artifactProviders'>>('engine/artifacts/restore.js'),
       legacy<Pick<Legacy, 'beginRuntimeRun'>>('engine/lifecycle.js'),
     ])
-    await runtime.runPromise(
-      Effect.flatMap(GraphStore, (graphs) =>
-        graphs.commit(join(roots.current, CACHE), {
-          expected: null,
-          expectedDigest: null,
-          graph: stamped,
-        }),
-      ),
-    )
+    const fingerprint = fingerprintProject({
+      root: roots.current,
+      environment: { nodeVersion: process.version },
+    })
+    commitRuntimeGraph(join(roots.current, CACHE), {
+      expected: null,
+      expectedDigest: null,
+      graph: { ...graph, fingerprint },
+    })
     await store.commitGraph(join(roots.legacy, CACHE), {
       expected: null,
       expectedDigest: null,
       graph: legacyLayout(stamped),
     })
-    const step = await runtime.runPromise(artifactRestore(SOURCES, false, {}))
-    if (step === undefined) throw new Error('no restore step for the sources')
     state = {
       legacy: { ...store, ...engine, ...run },
       roots,
-      restore: step,
-      runtime,
     }
   },
   summary: `TiaCore prepare with a usable local graph of ${LARGE_GRAPH.tests} tests, with and without a filesystem artifact source configured, in-process`,
-  async teardown() {
+  teardown() {
     if (state !== undefined) {
       rmSync(state.roots.current, { force: true, recursive: true })
       rmSync(state.roots.legacy, { force: true, recursive: true })
-      await state.runtime.dispose()
     }
     state = undefined
   },

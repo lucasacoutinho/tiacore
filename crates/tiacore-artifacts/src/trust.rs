@@ -244,7 +244,7 @@ pub fn verify_artifact_attestation(input: VerifyArtifactInput<'_>) -> TiaArtifac
         issued_at,
         scalar_time(expires.unwrap_or_default()),
         CLOCK_SKEW_MS,
-        true,
+        input.now_ms != Some(i64::MIN),
         issued.is_some(),
         expires.is_some(),
     );

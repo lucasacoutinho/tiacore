@@ -6,7 +6,7 @@ use std::{
         Barrier,
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::json;
@@ -85,6 +85,18 @@ fn releases_on_unwind_and_leaves_a_replacement_owner_alone() {
     fs::write(&owner, replacement.to_string()).unwrap();
     drop(lock);
     assert_eq!(fs::read_to_string(owner).unwrap(), replacement.to_string());
+}
+
+#[test]
+fn release_returns_promptly_when_the_cache_directory_disappears() {
+    let dir = tempdir().unwrap();
+    let cache = dir.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    let lock = acquire(&cache, 1000, 120_000).unwrap();
+    fs::remove_dir_all(&cache).unwrap();
+    let started = Instant::now();
+    drop(lock);
+    assert!(started.elapsed() < Duration::from_secs(1));
 }
 
 #[cfg(target_os = "linux")]

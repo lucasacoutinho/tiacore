@@ -86,6 +86,14 @@ fn encode_optional_js<'env, T: Serialize>(
 }
 
 fn json_to_js<'env>(env: &napi::Env, value: Value) -> Result<napi::Unknown<'env>> {
+    json_to_js_sorted(env, value, usize::MAX)
+}
+
+fn json_to_js_sorted<'env>(
+    env: &napi::Env,
+    value: Value,
+    sorted_levels: usize,
+) -> Result<napi::Unknown<'env>> {
     use napi::{
         bindgen_prelude::{Array, JsObjectValue, Object},
         JsValue, Property,
@@ -94,10 +102,14 @@ fn json_to_js<'env>(env: &napi::Env, value: Value) -> Result<napi::Unknown<'env>
     match value {
         Value::Object(fields) => {
             let mut fields: Vec<_> = fields.into_iter().collect();
-            fields.sort_by(|(left, _), (right, _)| tiacore_core::canonical::cmp_utf16(left, right));
+            if sorted_levels > 0 {
+                fields.sort_by(|(left, _), (right, _)| {
+                    tiacore_core::canonical::cmp_utf16(left, right)
+                });
+            }
             let mut object = Object::new(env)?;
             for (key, value) in fields {
-                let value = json_to_js(env, value)?;
+                let value = json_to_js_sorted(env, value, sorted_levels.saturating_sub(1))?;
                 // napi-rs writes JSON fields by assignment, which invokes the
                 // inherited __proto__ setter instead of defining an own key.
                 if key == "__proto__" {
@@ -113,7 +125,7 @@ fn json_to_js<'env>(env: &napi::Env, value: Value) -> Result<napi::Unknown<'env>
         Value::Array(items) => {
             let items = items
                 .into_iter()
-                .map(|item| json_to_js(env, item))
+                .map(|item| json_to_js_sorted(env, item, sorted_levels.saturating_sub(1)))
                 .collect::<Result<Vec<_>>>()?;
             Ok(Array::from_vec(env, items)?.to_unknown())
         }

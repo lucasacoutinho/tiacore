@@ -73,6 +73,7 @@ struct Location {
 pub(super) struct Git<'a> {
     root: &'a Path,
     location: OnceCell<Option<Location>>,
+    fallback_top: OnceCell<Option<PathBuf>>,
 }
 
 impl<'a> Git<'a> {
@@ -80,6 +81,7 @@ impl<'a> Git<'a> {
         Self {
             root,
             location: OnceCell::new(),
+            fallback_top: OnceCell::new(),
         }
     }
 
@@ -111,7 +113,7 @@ impl<'a> Git<'a> {
                 }
                 Some(Location {
                     head: text(self.root, &["rev-parse", "--verify", "HEAD"]),
-                    top: text(self.root, &["rev-parse", "--show-toplevel"]).map(PathBuf::from),
+                    top: None,
                 })
             })
             .as_ref()
@@ -121,8 +123,19 @@ impl<'a> Git<'a> {
         self.locate()?.head.clone()
     }
 
+    fn top(&self) -> Option<&Path> {
+        let location = self.locate()?;
+        location.top.as_deref().or_else(|| {
+            self.fallback_top
+                .get_or_init(|| {
+                    text(self.root, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
+                })
+                .as_deref()
+        })
+    }
+
     fn repository_paths(&self, args: &[&str]) -> Option<Vec<String>> {
-        let top = self.locate()?.top.as_ref()?;
+        let top = self.top()?;
         paths(top, args)?
             .into_iter()
             .map(|path| relative_path(self.root.to_str()?, top.join(path).to_str()?))
@@ -184,6 +197,25 @@ pub fn is_ancestor(root: impl AsRef<Path>, ancestor: &str, descendant: &str) -> 
 }
 
 pub fn repository_top(root: impl AsRef<Path>) -> Option<String> {
-    let top = Git::new(root.as_ref()).locate()?.top.clone()?;
-    Some(slash(&top.to_string_lossy()))
+    Some(slash(&Git::new(root.as_ref()).top()?.to_string_lossy()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn looking_up_the_head_does_not_look_up_the_fallback_top() {
+        let root = tempfile::tempdir().unwrap();
+        let git = Git::new(root.path());
+        let location = Location {
+            head: Some("head".into()),
+            top: None,
+        };
+        assert!(git.location.set(Some(location)).is_ok());
+        assert_eq!(git.current_sha().as_deref(), Some("head"));
+        assert!(git.fallback_top.get().is_none());
+        assert!(git.top().is_none());
+        assert_eq!(git.fallback_top.get(), Some(&None));
+    }
 }

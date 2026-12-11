@@ -13,12 +13,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import * as Effect from 'effect/Effect'
-import * as ManagedRuntime from 'effect/ManagedRuntime'
-
+import { readRuntimeGraph } from '../../src/native/store.ts'
 import type { TiaRuntimeGraph } from '../../src/core/runtime.ts'
-import { GraphStore } from '../../src/engine/ports.ts'
-import { EngineLive } from '../engine/support/layers.ts'
 
 // Fixture projects for the runner tests: a copy of test/fixtures/<name> in a
 // temporary git repository, with the built package linked into node_modules so
@@ -30,7 +26,6 @@ export const packageRoot = resolve(
 )
 const fixtureRoot = resolve(packageRoot, 'test/fixtures')
 const temporaryDirectories: string[] = []
-const runtime = ManagedRuntime.make(EngineLive)
 
 export interface CommandResult {
   output: string
@@ -114,11 +109,7 @@ export async function readGraph(
   root: string,
   runner: string,
 ): Promise<TiaRuntimeGraph> {
-  const stored = await runtime.runPromise(
-    Effect.flatMap(GraphStore, (store) =>
-      store.read(join(root, '.tia', runner)),
-    ),
-  )
+  const stored = readRuntimeGraph(join(root, '.tia', runner))
   if (stored.graph === null)
     throw new Error('expected a valid TIA runtime state')
   return stored.graph

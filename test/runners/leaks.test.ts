@@ -4,8 +4,11 @@ import { join } from 'node:path'
 
 import { afterAll, describe, expect, test } from 'vitest'
 
-import { inheritedEnvironment, runProcess } from '../../src/engine/process.ts'
-import { runPromise } from '../../src/host/runtime.ts'
+import {
+  inheritedEnvironment,
+  runProcess,
+} from '../../src/runners/shared/process.ts'
+
 import { tia as adapterTia } from '../../src/entries/adapter.ts'
 import { tia as nodeTia } from '../../src/entries/node.ts'
 import { assertNoLeak } from '../support/leak.ts'
@@ -43,16 +46,14 @@ describe('memory', () => {
     const options = { bytesPerOperation: 8_192, iterations: 20 }
     const result = await assertNoLeak(
       () =>
-        runPromise(
-          runProcess({
-            args: ['-e', 'process.exit(0)'],
-            command: process.execPath,
-            cwd: process.cwd(),
-            env: inheritedEnvironment(),
-            stdio: 'capture',
-            timeoutMs: 10_000,
-          }),
-        ),
+        runProcess({
+          args: ['-e', 'process.exit(0)'],
+          command: process.execPath,
+          cwd: process.cwd(),
+          env: inheritedEnvironment(),
+          stdio: 'capture',
+          timeoutMs: 10_000,
+        }),
       options,
     )
     expect(result.bytesPerOperation).toBeLessThan(options.bytesPerOperation)

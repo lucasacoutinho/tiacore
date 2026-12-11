@@ -127,6 +127,52 @@ mod tests {
     use super::satisfies;
 
     #[test]
+    fn migrated_semver_vectors() {
+        for (version, range, expected) in [
+            ("22.12.0", "^22.12.0 || >=24.0.0", Some(true)),
+            ("22.11.9", "^22.12.0 || >=24.0.0", Some(false)),
+            ("23.0.0", "^22.12.0 || >=24.0.0", Some(false)),
+            ("24.0.0", "^22.12.0 || >=24.0.0", Some(true)),
+            ("v26.7.0", "^22.12.0 || >=24.0.0", Some(true)),
+            ("4.1.0", ">=4.1.0 <6.0.0", Some(true)),
+            ("5.0.5", ">=4.1.0 <6.0.0", Some(true)),
+            ("6.0.0", ">=4.1.0 <6.0.0", Some(false)),
+            ("4.0.9", ">=4.1.0 <6.0.0", Some(false)),
+            ("1.64.1", ">=1.46.0 <2.0.0", Some(true)),
+            ("5.0.0-beta.1", ">=4.1.0 <6.0.0", Some(true)),
+            ("1.2.9", "~1.2.3", Some(true)),
+            ("1.3.0", "~1.2.3", Some(false)),
+            ("0.2.9", "^0.2.3", Some(true)),
+            ("0.3.0", "^0.2.3", Some(false)),
+            ("0.0.4", "^0.0.3", Some(false)),
+            ("1.2.3", "1.2.3", Some(true)),
+            ("1.2.4", "=1.2.3", Some(false)),
+            ("1.2.3", "<=1.2.3", Some(true)),
+            ("1.2.3", ">1.2.3", Some(false)),
+            ("4.1.0-beta.1", ">=4.1.0", Some(false)),
+            ("4.1.0", ">=4.1.0-beta.1", Some(true)),
+            ("4.1.0-beta.2", ">=4.1.0-beta.1", Some(true)),
+            ("4.1.0-beta.1", ">=4.1.0-beta.2", Some(false)),
+            ("4.1.0-beta.10", ">=4.1.0-beta.9", Some(true)),
+            ("4.1.0-1", ">=4.1.0-alpha", Some(false)),
+            ("4.1.0-alpha.1", ">4.1.0-alpha", Some(true)),
+            ("4.1.0+build.5", ">=4.1.0 <6.0.0", Some(true)),
+            ("4.1.0-rc.1+build.5", ">=4.1.0", Some(false)),
+            ("4.0.0-beta.1", "^3.0.0", Some(false)),
+            ("3.9.0-beta.1", "^3.0.0", Some(true)),
+            ("1.3.0-rc.1", "~1.2.3", Some(false)),
+            ("6.0.0-beta.1", ">=4.1.0 <6.0.0", Some(false)),
+            ("6.0.0-beta.1", "<6.0.0-rc.1", Some(true)),
+            ("v24.0.0-rc.1", "^22.12.0 || >=24.0.0", Some(false)),
+            ("not-a-version", ">=1.0.0", None),
+            ("1.0.0", ">=1.x", None),
+            ("1.0.0", "latest", None),
+        ] {
+            assert_eq!(satisfies(version, range), expected, "{version} vs {range}");
+        }
+    }
+
+    #[test]
     fn comparisons_match_the_supported_peer_ranges() {
         for (version, range, expected) in [
             ("22.12.0", "^22.12.0 || >=24.0.0", Some(true)),

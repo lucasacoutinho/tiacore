@@ -182,6 +182,12 @@ fn try_guard(path: &Path) -> ReclaimGuard {
 }
 
 fn discard_if_owned(path: &Path, token: Option<&str>) {
+    retire_if_owned(path, token, |retired| {
+        let _ = fs::remove_dir_all(retired);
+    });
+}
+
+fn retire_if_owned(path: &Path, token: Option<&str>, remove: impl FnOnce(&Path)) {
     let owner = read_owner(path);
     if owner.as_ref().map(|owner| owner.token.as_str()) != token {
         return;
@@ -189,7 +195,7 @@ fn discard_if_owned(path: &Path, token: Option<&str>) {
     // Once renamed, recursive deletion cannot empty or remove a new live lock.
     let aside = with_suffix(path, &format!(".releasing.{}", Uuid::new_v4()));
     if fs::rename(path, &aside).is_ok() {
-        let _ = fs::remove_dir_all(aside);
+        remove(&aside);
     }
 }
 
@@ -272,5 +278,32 @@ impl Drop for StateLock {
         }
         discard_if_owned(&self.path, Some(&self.token));
         drop(guard);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retiring_a_lock_keeps_a_competitor_published_during_cleanup() {
+        let cache = tempfile::tempdir().unwrap();
+        let first = StateLock::acquire(cache.path(), LockOptions::default())
+            .unwrap()
+            .unwrap();
+        let mut competitor = None;
+        retire_if_owned(&first.path, Some(&first.token), |retired| {
+            fs::remove_file(retired.join("owner.json")).unwrap();
+            competitor = StateLock::acquire(cache.path(), LockOptions::default()).unwrap();
+            let _ = fs::remove_dir_all(retired);
+        });
+        let competitor = competitor.unwrap();
+        drop(first);
+        assert_eq!(
+            read_owner(&competitor.path).unwrap().token,
+            competitor.token
+        );
+        drop(competitor);
+        assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 0);
     }
 }

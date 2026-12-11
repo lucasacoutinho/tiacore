@@ -9,6 +9,7 @@ import type {
   TiaRuntimeGraph,
 } from '../../core/runtime.ts'
 import { CoreRun } from '../../native/core.ts'
+import { RunTelemetry } from '../../native/observe.ts'
 import { coverageReport } from './coverage-report.ts'
 
 /** Plans runs and saves observed results to the runner's graph. */
@@ -33,7 +34,18 @@ export class TiaCore {
   }
 
   async prepare(): Promise<RunPlan> {
-    return this.run.prepare()
+    const telemetry = RunTelemetry.configured()
+    const span = telemetry?.span('tia.prepare')
+    try {
+      const plan = await this.run.prepare()
+      span?.('success')
+      telemetry?.finish('success')
+      return plan
+    } catch (error) {
+      span?.('failure', error)
+      telemetry?.finish('failure')
+      throw error
+    }
   }
 
   async commit(

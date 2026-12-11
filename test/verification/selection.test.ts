@@ -1,8 +1,7 @@
 import { describe, expect, test } from 'vitest'
 
-import { auditVerificationSelection } from '../../src/assurance/verify/selection.ts'
 import type { TiaRuntimeGraph } from '../../src/core/runtime.ts'
-import { exampleGraph, exampleSnapshot } from './support.ts'
+import { compareSnapshots, exampleGraph, exampleSnapshot } from './support.ts'
 
 // Two test files; b has per-test edges for one of its two tests only.
 function suite(): TiaRuntimeGraph {
@@ -53,7 +52,12 @@ function expected(
   selective.plan.mode = options.mode ?? 'replay'
   selective.plan.wholeTestFiles = options.whole ?? []
   selective.executedTestIds = options.executed ?? []
-  return auditVerificationSelection(selective, exampleSnapshot('full', suite()))
+  const { selection } = compareSnapshots(
+    selective,
+    exampleSnapshot('full', suite()),
+  )
+  if (selection === null) throw new Error('Expected a runtime selection audit')
+  return selection
 }
 
 describe('verification selection audit', () => {

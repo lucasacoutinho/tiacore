@@ -3,19 +3,24 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import * as NodeServices from '@effect/platform-node/NodeServices'
-import * as Effect from 'effect/Effect'
-import * as Layer from 'effect/Layer'
 import { strToU8, zipSync } from 'fflate'
 import { afterEach } from 'vitest'
 
-import type { RestoreArtifactsInput } from '../../src/core/artifacts.ts'
+import type {
+  TiaArtifactSource,
+  TiaArtifactTrustPolicy,
+} from '../../src/core/artifacts.ts'
 import type { TiaRuntimeGraph } from '../../src/core/runtime.ts'
-import { readArtifactArchive } from '../../src/engine/artifacts/archive.ts'
-import { baselinesMemory } from '../../src/engine/baseline/memory.ts'
-import { restoreGraph } from '../../src/engine/artifacts/restore.ts'
-import { GraphStore } from '../../src/engine/ports.ts'
-import { GraphStoreLive } from '../../src/engine/state/graph-store.ts'
+import {
+  readArtifactArchive,
+  restoreGraphFromSourcesAsync,
+} from '../../src/native/artifacts.ts'
+import {
+  commitRuntimeGraph,
+  purgeRuntimeGraph,
+  readRuntimeGraph,
+} from '../../src/native/store.ts'
+import { commit, init, vcs } from '../engine/support/repos.ts'
 import { baseGraph } from '../engine/support/graphs.ts'
 
 const directories: string[] = []
@@ -62,65 +67,64 @@ export const archiveGraph = (
 export const sha256 = (value: Uint8Array | string): string =>
   createHash('sha256').update(value).digest('hex')
 
-const stores = GraphStoreLive.pipe(Layer.provideMerge(NodeServices.layer))
-
-/** Runs an effect over the live graph store and the Node platform. */
-export const runStored = <A, E>(
-  program: Effect.Effect<A, E, GraphStore | NodeServices.NodeServices>,
-): Promise<A> => Effect.runPromise(program.pipe(Effect.provide(stores)))
-
-export function readStored(cacheDir: string): Promise<TiaRuntimeGraph | null> {
-  return runStored(
-    Effect.gen(function* () {
-      const store = yield* GraphStore
-      return (yield* store.read(cacheDir)).graph
-    }),
-  )
+export async function readStored(
+  cacheDir: string,
+): Promise<TiaRuntimeGraph | null> {
+  return readRuntimeGraph(cacheDir).graph
 }
 
-export function writeStored(
+export async function writeStored(
   cacheDir: string,
   value: TiaRuntimeGraph,
 ): Promise<void> {
-  return runStored(
-    Effect.gen(function* () {
-      const store = yield* GraphStore
-      yield* store.purge(cacheDir)
-      yield* store.commit(cacheDir, {
-        expected: null,
-        expectedDigest: null,
-        graph: value,
-      })
-    }),
-  )
+  purgeRuntimeGraph(cacheDir)
+  commitRuntimeGraph(cacheDir, {
+    expected: null,
+    expectedDigest: null,
+    graph: value,
+  })
 }
 
-/**
- * Restores with a project whose history holds `commits` (HEAD is the last), so
- * ancestry can be decided without a git repository.
- */
+interface RestoreInput {
+  cacheDir: string
+  coverageRequested?: boolean
+  fingerprint: string
+  log: boolean
+  providers: readonly TiaArtifactSource[]
+  root?: string
+  runner?: string
+  trust?: TiaArtifactTrustPolicy
+}
+
+/** Gives fixture baselines real Git ancestry while keeping signed labels stable. */
 export function restore(
-  input: RestoreArtifactsInput,
+  input: RestoreInput,
   commits: readonly string[] = ['abc'],
 ) {
-  const root = resolve(input.root ?? process.cwd())
-  const projects = new Map([
-    [
-      root,
-      {
-        commits: commits.map((sha) => ({ files: {}, sha })),
-        files: {},
-      },
-    ],
-  ])
-  return Effect.runPromise(
-    restoreGraph({ ...input, root }).pipe(
-      Effect.provide(
-        Layer.mergeAll(GraphStoreLive, baselinesMemory(projects)).pipe(
-          Layer.provideMerge(NodeServices.layer),
-        ),
-      ),
-    ),
+  const { providers, ...options } = input
+  const root = resolve(input.root ?? temporaryRoot('tiacore-restore-'))
+  if (commits.length > 0 && input.root === undefined) {
+    init(root)
+    for (const name of commits) {
+      commit(root, name)
+      vcs(root, 'tag', name)
+    }
+  }
+  const sources = providers.map((source, index) =>
+    'load' in source ? { callbackIndex: index, name: source.name } : source,
+  )
+  return restoreGraphFromSourcesAsync(
+    { ...options, root, sources },
+    async ({ index, context }) => {
+      const source = providers[index]
+      if (!source || !('load' in source)) return []
+      const candidates = await source.load(context)
+      return candidates === null
+        ? []
+        : Array.isArray(candidates)
+          ? candidates
+          : [candidates]
+    },
   )
 }
 

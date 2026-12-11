@@ -34,7 +34,6 @@ import type {
   TiaArtifactEnvelope,
   TiaImpactGraph,
   TiaImpactPlan,
-  TiaImpactPlanInput,
   TiaSuiteDescriptor,
 } from '../core/protocol.ts'
 import type {
@@ -42,6 +41,7 @@ import type {
   CachedTestResult,
   RunPlan,
   TiaCoverageRecord,
+  TiaCoverageHits,
   TiaCoverageTemplate,
   TiaRuntimeGraph,
   TiaRuntimeGraphPartition,
@@ -180,6 +180,17 @@ export type Sources = readonly (
   | { callbackIndex: number; name: string }
   | { name?: string; candidates: readonly TiaArtifactCandidate[] }
 )[]
+export interface NativeRestoreInput {
+  cacheDir: string
+  coverageRequested?: boolean
+  fingerprint: string
+  log?: boolean
+  root?: string
+  runner?: string
+  sources?: Sources
+  candidates?: readonly TiaArtifactCandidate[]
+  trust?: TiaArtifactTrustPolicy
+}
 type ProviderCallback = (request: {
   index: number
   context: TiaArtifactProviderContext
@@ -203,6 +214,7 @@ export interface NativeCoreOptions extends Omit<
 > {
   artifacts?: Sources
   coverageRequested?: boolean
+  env?: Record<string, string>
   extraFiles?: readonly string[]
   frameworkFingerprint?: string
   ignoredPrefixes?: readonly string[]
@@ -401,7 +413,7 @@ export interface NativeBinding {
   canonicalGraph(graph: TiaImpactGraph): TiaImpactGraph
   canonicalJsonString(value: unknown): string
   sha256Hex(data: Buffer): string
-  parseRuntimeGraph(value: unknown): TiaRuntimeGraph | null
+  isRuntimeGraphJson(json: string): boolean
   parseArtifactAttestation(value: unknown): TiaArtifactAttestationV1 | null
   parseArtifactManifest(value: unknown): TiaArtifactManifestV1 | null
   attestationPayload(
@@ -420,13 +432,15 @@ export interface NativeBinding {
   }
 
   readRuntimeGraph(cacheDir: string): StoredGraph
+  readRuntimeGraphAsync(cacheDir: string): Promise<string>
   commitRuntimeGraph(
     cacheDir: string,
-    commit: GraphCommit,
+    commit: string,
   ):
     | { status: 'committed' | 'merged'; graph: TiaRuntimeGraph }
     | { status: 'conflict'; graph: TiaRuntimeGraph | null }
   purgeRuntimeGraph(cacheDir: string): void
+  commitRuntimeGraphAsync(cacheDir: string, commit: string): Promise<string>
   graphGeneration(graph: TiaRuntimeGraph): string
   mergeConcurrentGraphs(
     expected: TiaRuntimeGraph | null,
@@ -435,7 +449,7 @@ export interface NativeBinding {
   ): TiaRuntimeGraph | null
   mergePartitionedFragments(
     fragments: readonly TiaRuntimeGraph[],
-  ): { graph: TiaRuntimeGraph; used: number } | null
+  ): { graph: TiaRuntimeGraph; used: number[] } | null
   partitionGroup(
     baseline: Baseline | null,
     fingerprint: string,
@@ -450,13 +464,7 @@ export interface NativeBinding {
     cacheDir: string,
     partition: TiaRuntimeGraphPartition,
   ): TiaRuntimeGraph | null
-  updateRuntimeGraph(
-    input: RunObservations & {
-      header: GraphHeader
-      previous?: TiaRuntimeGraph
-      root: string
-    },
-  ): TiaRuntimeGraph
+  updateRuntimeGraph(inputJson: string): TiaRuntimeGraph
   emptyRuntimeGraph(): TiaRuntimeGraph
 
   readArtifactArchive(
@@ -482,6 +490,8 @@ export interface NativeBinding {
     attestation: unknown
     graph: TiaRuntimeGraph
     graphSha256?: string
+    invalidNow?: boolean
+    nonFiniteMaxAge?: 'NaN' | 'Infinity' | '-Infinity'
     nowMs?: number
     policy?: TiaArtifactTrustPolicy
     runner?: string
@@ -494,6 +504,7 @@ export interface NativeBinding {
   publishGraphAsync(
     options: Omit<TiaArtifactPublisherOptions, 'sink'>,
     promoted: boolean,
+    nowMs: number,
     name?: string,
     callback?: SinkCallback,
   ): Promise<TiaArtifactPublishReceipt>
@@ -505,20 +516,19 @@ export interface NativeBinding {
     contentType: string,
     sha256: string,
   ): Promise<TiaArtifactSinkResult>
-  restoreGraphFromSources(input: {
-    cacheDir: string
-    coverageRequested?: boolean
-    fingerprint: string
-    log?: boolean
-    root?: string
-    runner?: string
-    sources?: Sources
-    candidates?: readonly TiaArtifactCandidate[]
-    trust?: TiaArtifactTrustPolicy
-  }): import('./restore-types.ts').RestoreArtifactResult
+  restoreGraphFromSources(
+    input: NativeRestoreInput,
+  ): import('./restore-types.ts').RestoreArtifactResult
+  restoreGraphFromSourcesAsync(
+    input: NativeRestoreInput,
+    callback?: ProviderCallback,
+  ): Promise<import('./restore-types.ts').RestoreArtifactResult>
 
   NativeTiaCore: new (options: NativeCoreOptions) => NativeCore
-  NativeGlobMatcher: new (patterns: readonly string[]) => {
+  NativeGlobMatcher: new (
+    patterns: readonly string[],
+    contains?: boolean,
+  ) => {
     matches(path: string): boolean
   }
   repositoryTop(root: string): string | null
@@ -537,6 +547,8 @@ export interface NativeBinding {
   projectRelative(root: string, path: string): string | null
   resolveCacheDir(root: string, path: string): string
   normalizedConcurrency(value?: number): number
+  hashFile(path: string): string
+  fingerprintRuntime(bunVersion?: string): string
   fingerprintProject(input: {
     root: string
     options?: Pick<
@@ -576,16 +588,29 @@ export interface NativeBinding {
     changes?: readonly string[]
     existingFiles?: readonly string[]
   }): RunPlan
-  planProtocol(input: TiaImpactPlanInput): TiaImpactPlan
+  planProtocol(inputJson: string): TiaImpactPlan
   normalizeProtocolPath(value: string): string
   normalizeProtocolPaths(values: readonly string[]): string[]
   mergeImpactGraphs(graphs: readonly TiaImpactGraph[]): TiaImpactGraph
   explainPlan(plan: RunPlan, maximumDecisions?: number): string
+  executeSuites(
+    input: { suites: readonly TiaSuiteDescriptor[]; maxConcurrency: number },
+    run: (id: string) => Promise<number>,
+  ): Promise<{ suiteId: string; status: number }[]>
   scheduleSuites(input: {
     suites: readonly TiaSuiteDescriptor[]
     maxConcurrency?: number
   }): string[][]
   builtinFrameworkFingerprint(options: NativeFrameworkOptions): string
+  NativeFrameworkEdges: new (options: NativeFrameworkOptions) => {
+    resolve(context: TiaFrameworkEdgeContext): {
+      complete: boolean
+      files: string[]
+    }
+    resolveAdapter(name: string, context: TiaFrameworkEdgeContext): string[]
+  }
+  tablesFromSql(source: string): string[]
+  matchingFrameworkFiles(root: string, patterns: readonly string[]): string[]
   discoverFrameworkEdges(
     input: TiaFrameworkEdgeContext & { options: NativeFrameworkOptions },
   ): {
@@ -601,6 +626,10 @@ export interface NativeBinding {
         }
     ),
   ): TiaCoverageMap
+  compactFileCoverage(file: TiaCoverageTemplate): {
+    hits: TiaCoverageHits
+    template: TiaCoverageTemplate
+  }
   evaluateCoverageThresholds(input: {
     coverage: TiaCoverageMap
     root: string

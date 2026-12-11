@@ -1,13 +1,14 @@
-import { describe, expect, it } from '@effect/vitest'
-import * as Arbitrary from 'effect/Arbitrary'
-import * as Schema from 'effect/Schema'
+import * as fc from 'fast-check'
+import { describe, expect, it } from 'vitest'
 
-import {
-  suiteOutcomesEqual,
-  verdict,
-  type SuitePhaseOutcomes,
-  type VerdictInput,
+import type {
+  SuitePhaseOutcomes,
+  VerdictInput,
 } from '../../src/core/verdict.ts'
+import {
+  computeVerdict as verdict,
+  suiteOutcomesEqual,
+} from '../../src/native/core.ts'
 
 // A transcription of proofs/Tia/Verdict.lean: `Compare.guards`, `allFails`
 // (via `Compare.issues`) and `Compare.verified`, over lists of keys.
@@ -41,58 +42,60 @@ const modelIssue = {
   'selection-miss': 'selectionMiss',
 } as const
 
-const keys = Schema.Array(Schema.Literals(['a', 'b', 'c', 'd']))
-const compare = Arbitrary.schema(
-  Schema.Struct({
-    coverageChecked: Schema.Boolean,
-    coverageEqual: Schema.Boolean,
-    dependenciesEqual: Schema.Boolean,
-    executed: keys,
-    expected: keys,
-    fullComplete: Schema.Boolean,
-    outcomesEqual: Schema.Boolean,
-    selectiveComplete: Schema.Boolean,
-  }),
-)
+const keyArbitrary = fc.constantFrom('a', 'b', 'c', 'd')
+const keys = fc.array(keyArbitrary)
+const compare = fc.record({
+  coverageChecked: fc.boolean(),
+  coverageEqual: fc.boolean(),
+  dependenciesEqual: fc.boolean(),
+  executed: keys,
+  expected: keys,
+  fullComplete: fc.boolean(),
+  outcomesEqual: fc.boolean(),
+  selectiveComplete: fc.boolean(),
+})
 
 describe('verification verdict', () => {
-  it.prop(
-    'reports exactly the failing guards of Verdict.lean, in order',
-    [compare],
-    ([input]) => {
-      const result = verdict(input)
-      expect(result.issues.map((issue) => modelIssue[issue.code])).toEqual(
-        allFails(input),
-      )
-      expect(result.missed).toEqual(missed(input))
-    },
-  )
+  it('reports exactly the failing guards of Verdict.lean, in order', () => {
+    fc.assert(
+      fc.property(compare, (input) => {
+        const result = verdict(input)
+        expect(result.issues.map((issue) => modelIssue[issue.code])).toEqual(
+          allFails(input),
+        )
+        expect(result.missed).toEqual(missed(input))
+      }),
+    )
+  })
 
-  it.prop(
-    'verified_iff: verified exactly when every comparison holds',
-    [compare],
-    ([input]) => {
-      const everyExpectedRan = input.expected.every((key) =>
-        input.executed.includes(key),
-      )
-      expect(verdict(input).verified).toBe(
-        everyExpectedRan &&
-          input.selectiveComplete &&
-          input.fullComplete &&
-          input.outcomesEqual &&
-          input.dependenciesEqual &&
-          (!input.coverageChecked || input.coverageEqual),
-      )
-    },
-  )
+  it('verified_iff: verified exactly when every comparison holds', () => {
+    fc.assert(
+      fc.property(compare, (input) => {
+        const everyExpectedRan = input.expected.every((key) =>
+          input.executed.includes(key),
+        )
+        expect(verdict(input).verified).toBe(
+          everyExpectedRan &&
+            input.selectiveComplete &&
+            input.fullComplete &&
+            input.outcomesEqual &&
+            input.dependenciesEqual &&
+            (!input.coverageChecked || input.coverageEqual),
+        )
+      }),
+    )
+  })
 
-  it.prop(
-    'miss_fails: a missed required test never verifies',
-    [compare],
-    ([input]) => {
-      if (missed(input).length > 0) expect(verdict(input).verified).toBe(false)
-    },
-  )
+  it('miss_fails: a missed required test never verifies', () => {
+    expect(() =>
+      fc.assert(
+        fc.property(compare, (input) => {
+          if (missed(input).length > 0)
+            expect(verdict(input).verified).toBe(false)
+        }),
+      ),
+    ).not.toThrow()
+  })
 
   it('cleanCompare verifies (anti-vacuity)', () => {
     expect(
@@ -137,18 +140,16 @@ const agree = (s: SuitePhaseOutcomes, f: SuitePhaseOutcomes, key: string) => {
 const outcomesEq = (s: SuitePhaseOutcomes, f: SuitePhaseOutcomes) =>
   mentioned(s, f).every((key) => agree(s, f, key))
 
-const phase = Arbitrary.schema(
-  Schema.Struct({
-    executed: keys,
-    outcomes: Schema.Array(
-      Schema.Tuple([
-        Schema.Literals(['a', 'b', 'c', 'd']),
-        Schema.Literals(['failed', 'passed', 'unknown']),
-      ]),
+const phase = fc.record({
+  executed: keys,
+  outcomes: fc.array(
+    fc.tuple(
+      keyArbitrary,
+      fc.constantFrom<Result>('failed', 'passed', 'unknown'),
     ),
-    scope: keys,
-  }),
-)
+  ),
+  scope: keys,
+})
 
 const toPhase = (value: {
   readonly executed: readonly string[]
@@ -161,41 +162,41 @@ const toPhase = (value: {
 })
 
 describe('suite outcome verdict', () => {
-  it.prop(
-    'outcomesEq: agrees exactly when every mentioned suite has the same known outcome',
-    [phase, phase],
-    ([left, right]) => {
-      const s = toPhase(left)
-      const f = toPhase(right)
-      expect(suiteOutcomesEqual(s, f)).toBe(outcomesEq(s, f))
-    },
-  )
+  it('outcomesEq: agrees exactly when every mentioned suite has the same known outcome', () => {
+    fc.assert(
+      fc.property(phase, phase, (left, right) => {
+        const s = toPhase(left)
+        const f = toPhase(right)
+        expect(suiteOutcomesEqual(s, f)).toBe(outcomesEq(s, f))
+      }),
+    )
+  })
 
-  it.prop(
-    'unselected_failure_detected: a suite the selective phase skipped cannot hide a full-phase failure',
-    [phase, phase],
-    ([left, right]) => {
-      const s = toPhase(left)
-      const f = toPhase(right)
-      for (const key of mentioned(s, f)) {
-        if (!s.executed.includes(key) && effective(f, key) === 'failed') {
+  it('unselected_failure_detected: a suite the selective phase skipped cannot hide a full-phase failure', () => {
+    fc.assert(
+      fc.property(phase, phase, (left, right) => {
+        const s = toPhase(left)
+        const f = toPhase(right)
+        for (const key of mentioned(s, f)) {
+          if (!s.executed.includes(key) && effective(f, key) === 'failed') {
+            expect(suiteOutcomesEqual(s, f)).toBe(false)
+          }
+        }
+      }),
+    )
+  })
+
+  it('unknown_never_agrees: an unattributed outcome never verifies', () => {
+    fc.assert(
+      fc.property(phase, phase, (left, right) => {
+        const s = toPhase(left)
+        const f = toPhase(right)
+        if (mentioned(s, f).some((key) => effective(s, key) === 'unknown')) {
           expect(suiteOutcomesEqual(s, f)).toBe(false)
         }
-      }
-    },
-  )
-
-  it.prop(
-    'unknown_never_agrees: an unattributed outcome never verifies',
-    [phase, phase],
-    ([left, right]) => {
-      const s = toPhase(left)
-      const f = toPhase(right)
-      if (mentioned(s, f).some((key) => effective(s, key) === 'unknown')) {
-        expect(suiteOutcomesEqual(s, f)).toBe(false)
-      }
-    },
-  )
+      }),
+    )
+  })
 
   it('agrees when the selective phase ran one suite and the full phase both (anti-vacuity)', () => {
     const scope = ['a', 'b']

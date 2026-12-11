@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::HashMap,
     io::{Cursor, Read, Write},
 };
@@ -37,7 +38,10 @@ pub struct TiaArtifactArchive {
 }
 
 struct Archive<'a> {
-    zip: ZipArchive<Cursor<&'a [u8]>>,
+    zip: ZipArchive<Cursor<Cow<'a, [u8]>>>,
+    input: &'a [u8],
+    listed: u64,
+    aliases: HashMap<&'a [u8], u64>,
 }
 
 impl<'a> Archive<'a> {
@@ -49,16 +53,31 @@ impl<'a> Archive<'a> {
         if listed > MAX_ARCHIVE_ENTRIES {
             return None;
         }
-        let zip = ZipArchive::new(Cursor::new(bytes)).ok()?;
-        // ZipArchive indexes names, so duplicate directory records can be
-        // hidden from len(). Reject that ambiguity before opening any entry.
-        if zip.len() as u64 != listed
-            || zip.central_directory_start() != directory_start
+        let zip = ZipArchive::new(Cursor::new(Cow::Borrowed(bytes)))
+            .or_else(|error| {
+                let Some(directory) = mark_unsupported_methods(bytes, directory_start, listed)
+                else {
+                    return Err(error);
+                };
+                ZipArchive::new(Cursor::new(Cow::Owned(directory)))
+            })
+            .ok()?;
+        if zip.central_directory_start() != directory_start
             || !zip.file_names().all(is_safe_relative_path)
         {
             return None;
         }
-        Some(Self { zip })
+        let aliases = if zip.len() as u64 == listed {
+            HashMap::new()
+        } else {
+            directory_aliases(bytes, directory_start, listed, zip.len())?
+        };
+        Some(Self {
+            zip,
+            input: bytes,
+            listed,
+            aliases,
+        })
     }
 
     fn extract(
@@ -78,7 +97,7 @@ impl<'a> Archive<'a> {
             .enumerate()
             .filter_map(|(index, name)| wanted(name).then_some(index))
             .collect();
-        let listed = self.zip.len() as u64;
+        let mut nested_count = 0;
         let mut entries = HashMap::new();
         for index in selected {
             let raw = self.zip.by_index_raw(index).ok()?;
@@ -88,9 +107,15 @@ impl<'a> Archive<'a> {
             if charged > entry_limit {
                 continue;
             }
-            if (nested && entries.len() >= MAX_NESTED_ARCHIVES)
+            let copies = self.aliases.get(raw.name_raw()).copied().unwrap_or(1);
+            let charged_total = charged.checked_mul(copies)?;
+            if nested {
+                nested_count += copies;
+            }
+            if nested_count > MAX_NESTED_ARCHIVES as u64
+                || charged_total > MAX_ARCHIVE_EXPANDED_BYTES - *used
                 || !archive_entry_allowed(
-                    listed,
+                    self.listed,
                     MAX_ARCHIVE_ENTRIES,
                     compressed,
                     declared,
@@ -104,20 +129,105 @@ impl<'a> Archive<'a> {
                 return None;
             }
             let name = raw.name().to_owned();
+            let header = usize::try_from(raw.header_start()).ok()?;
             drop(raw);
-            // Charge the declared cost even if the decoder later rejects the stream.
-            let remaining = MAX_ARCHIVE_EXPANDED_BYTES - *used;
-            *used += charged;
+            let remaining = (MAX_ARCHIVE_EXPANDED_BYTES - *used) / copies;
+            *used += charged_total;
             let mut entry = self.zip.by_index(index).ok()?;
             let deflated_size =
                 (entry.compression() == CompressionMethod::Deflated).then_some(declared);
             let limit = inflated_limit(entry_limit, remaining, compressed, deflated_size);
-            let bytes = inflate(&mut entry, limit)?;
-            *used += (bytes.len() as u64).saturating_sub(charged);
+            let bytes = if deflated_size == Some(limit)
+                && read_u16(self.input, header + 6).is_some_and(|flags| flags & 8 == 0)
+                && read_u32(self.input, header + 22)
+                    .is_some_and(|local| local != u32::MAX && u64::from(local) > declared)
+            {
+                // A shorter central-directory size bounds the exposed prefix.
+                inflate(entry.take(declared), limit)?
+            } else {
+                inflate(&mut entry, limit)?
+            };
+            *used += (bytes.len() as u64).saturating_sub(charged) * copies;
             entries.insert(name, bytes);
         }
         Some(entries)
     }
+}
+
+// Method 99 is reserved for AES and requires metadata in the extra fields.
+// Mark a method-99 record without that metadata as unsupported so ZIP readers
+// can still open the directory and read the graph from another entry.
+fn mark_unsupported_methods(bytes: &[u8], start: u64, entries: u64) -> Option<Vec<u8>> {
+    let mut cursor = usize::try_from(start).ok()?;
+    let mut result: Option<Vec<u8>> = None;
+    for _ in 0..entries {
+        let record = directory_record(bytes, cursor)?;
+        if read_u16(bytes, cursor + 10)? == 99 && !contains_aes_metadata(record.extra)? {
+            result.get_or_insert_with(|| bytes.to_vec())[cursor + 10..cursor + 12]
+                .copy_from_slice(&u16::MAX.to_le_bytes());
+        }
+        cursor += record.bytes.len();
+    }
+    result
+}
+
+struct DirectoryRecord<'a> {
+    bytes: &'a [u8],
+    name: &'a [u8],
+    extra: &'a [u8],
+}
+
+fn directory_record(bytes: &[u8], cursor: usize) -> Option<DirectoryRecord<'_>> {
+    if !bytes.get(cursor..)?.starts_with(b"PK\x01\x02") {
+        return None;
+    }
+    let name_end = cursor + 46 + usize::from(read_u16(bytes, cursor + 28)?);
+    let extra_end = name_end + usize::from(read_u16(bytes, cursor + 30)?);
+    let record_end = extra_end + usize::from(read_u16(bytes, cursor + 32)?);
+    Some(DirectoryRecord {
+        bytes: bytes.get(cursor..record_end)?,
+        name: bytes.get(cursor + 46..name_end)?,
+        extra: bytes.get(name_end..extra_end)?,
+    })
+}
+
+fn directory_aliases(
+    bytes: &[u8],
+    start: u64,
+    entries: u64,
+    unique: usize,
+) -> Option<HashMap<&[u8], u64>> {
+    let mut cursor = usize::try_from(start).ok()?;
+    let mut records = HashMap::new();
+    for _ in 0..entries {
+        let record = directory_record(bytes, cursor)?;
+        let (first, count) = records.entry(record.name).or_insert((record.bytes, 0));
+        if *first != record.bytes {
+            return None;
+        }
+        *count += 1;
+        cursor += record.bytes.len();
+    }
+    // ZipArchive indexes decoded names. Reject collisions between different
+    // raw names, and count every identical directory alias against the budget.
+    (records.len() == unique).then(|| {
+        records
+            .into_iter()
+            .filter_map(|(name, (_, count))| (count > 1).then_some((name, count)))
+            .collect()
+    })
+}
+
+fn contains_aes_metadata(mut extra: &[u8]) -> Option<bool> {
+    while !extra.is_empty() {
+        let id = read_u16(extra, 0)?;
+        let length = usize::from(read_u16(extra, 2)?);
+        extra = extra.get(4 + length..)?;
+        if id == 0x9901 {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 fn inflated_limit(entry: u64, remaining: u64, compressed: u64, deflated_size: Option<u64>) -> u64 {
@@ -186,6 +296,10 @@ fn directory_bounds(bytes: &[u8]) -> Option<(u64, u64)> {
 
 fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+}
+
+fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
 fn read_u64(bytes: &[u8], at: usize) -> Option<u64> {
@@ -295,6 +409,82 @@ mod tests {
     use std::io;
 
     use super::*;
+
+    #[test]
+    fn identical_directory_aliases_each_charge_the_entry_budget() {
+        let body = b"stored body";
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .start_file(
+                "graph.json",
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+            )
+            .unwrap();
+        writer.write_all(body).unwrap();
+        let mut bytes = writer.finish().unwrap().into_inner();
+        let (_, start) = directory_bounds(&bytes).unwrap();
+        let record = directory_record(&bytes, start as usize)
+            .unwrap()
+            .bytes
+            .to_vec();
+        let end = bytes.len() - 22;
+        bytes.splice(end..end, record.iter().copied());
+        let end = end + record.len();
+        bytes[end + 8..end + 10].copy_from_slice(&2_u16.to_le_bytes());
+        bytes[end + 10..end + 12].copy_from_slice(&2_u16.to_le_bytes());
+        bytes[end + 12..end + 16].copy_from_slice(&(2 * record.len() as u32).to_le_bytes());
+
+        let mut archive = Archive::open(&bytes).unwrap();
+        let mut budget_used = MAX_ARCHIVE_EXPANDED_BYTES - 2 * body.len() as u64;
+        let entries = archive.extract(|_| true, false, &mut budget_used).unwrap();
+        assert_eq!(entries["graph.json"], body);
+        assert_eq!(budget_used, MAX_ARCHIVE_EXPANDED_BYTES);
+        assert!(archive
+            .extract(
+                |_| true,
+                false,
+                &mut (MAX_ARCHIVE_EXPANDED_BYTES - body.len() as u64)
+            )
+            .is_none());
+    }
+
+    #[test]
+    fn a_shorter_deflate_directory_size_exposes_only_the_declared_prefix() {
+        let body = b"graph prefix and additional bytes";
+        let mut bytes = write_artifact_archive(&[("graph.json", body)]).unwrap();
+        let (_, start) = directory_bounds(&bytes).unwrap();
+        let size = start as usize + 24;
+        bytes[size..size + 4].copy_from_slice(&12_u32.to_le_bytes());
+        let mut archive = Archive::open(&bytes).unwrap();
+        let mut budget_used = 0;
+        let entries = archive.extract(|_| true, false, &mut budget_used).unwrap();
+        assert_eq!(entries["graph.json"], b"graph prefix");
+    }
+
+    #[test]
+    fn an_unrelated_unsupported_method_does_not_hide_the_graph_entry() {
+        let mut bytes = write_artifact_archive(&[
+            ("graph.json", b"graph".as_slice()),
+            ("unrelated.bin", b"other".as_slice()),
+        ])
+        .unwrap();
+        let (_, start) = directory_bounds(&bytes).unwrap();
+        let first = start as usize;
+        let second = first
+            + 46
+            + usize::from(read_u16(&bytes, first + 28).unwrap())
+            + usize::from(read_u16(&bytes, first + 30).unwrap())
+            + usize::from(read_u16(&bytes, first + 32).unwrap());
+        bytes[second + 10..second + 12].copy_from_slice(&99_u16.to_le_bytes());
+        let mut archive = Archive::open(&bytes).unwrap();
+        let selected = archive
+            .extract(|name| name == "graph.json", false, &mut 0)
+            .unwrap();
+        assert_eq!(selected["graph.json"], b"graph");
+        assert!(archive
+            .extract(|name| name == "unrelated.bin", false, &mut 0)
+            .is_none());
+    }
 
     struct Counted<R> {
         input: R,

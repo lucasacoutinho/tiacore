@@ -1,32 +1,37 @@
-import * as Exit from 'effect/Exit'
-import * as Schema from 'effect/Schema'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 
-import { canonicalGraph } from '../../src/core/canonical.ts'
 import type { TiaImpactGraph } from '../../src/core/protocol.ts'
 import {
+  canonicalGraph,
   decodeImpactGraphForPlan,
   parseArtifactEnvelope,
   parseImpactGraph,
-} from '../../src/wire/decode.ts'
-import { acceptImpactGraph } from '../../src/wire/impact-graph-guard.ts'
-import { ImpactGraph } from '../../src/wire/protocol.ts'
+} from '../../src/native/protocol.ts'
 
-// The guard is an accelerator for the ImpactGraph Schema: on every value it
-// must accept exactly what the Schema accepts and decode it to the same graph.
-// Every leaf of a graph that uses every field is replaced with each value of a
-// grid, deleted, or joined by an unknown key; arrays also get a duplicate.
-
-const decode = Schema.decodeUnknownExit(ImpactGraph)
-
-function schema(value: unknown): TiaImpactGraph | null {
-  const exit = decode(value, { onExcessProperty: 'error' })
-  return Exit.isSuccess(exit) ? canonicalGraph(exit.value) : null
+// Captured from the pre-Stage 5A ImpactGraph schema with strict excess-property
+// validation and canonicalGraph. Names pin the ordering of the mutation sweep.
+const oracle = JSON.parse(
+  readFileSync(new URL('./impact-graph-oracle.json', import.meta.url), 'utf8'),
+) as {
+  namesSha256: string
+  graphs: TiaImpactGraph[]
+  outcomes: number[]
+  explicit: {
+    collision: TiaImpactGraph | null
+    graph: TiaImpactGraph | null
+    variations: TiaImpactGraph | null
+    duplicates: Array<TiaImpactGraph | null>
+  }
 }
 
 function guard(value: unknown): TiaImpactGraph | null {
-  const graph = acceptImpactGraph(value)
-  return graph === null ? null : canonicalGraph(graph)
+  try {
+    return canonicalGraph(parseImpactGraph(value))
+  } catch {
+    return null
+  }
 }
 
 const base = (): Record<string, unknown> => ({
@@ -182,10 +187,17 @@ function variants(): Array<[string, unknown]> {
 describe('the impact graph guard', () => {
   const cases = variants()
 
-  test('agrees with the Schema on every variant', () => {
+  test('agrees with the captured schema on every variant', () => {
     const disagreements: string[] = []
-    for (const [name, value] of cases) {
-      const expected = schema(structuredClone(value))
+    expect(
+      createHash('sha256')
+        .update(JSON.stringify(cases.map(([name]) => name)))
+        .digest('hex'),
+    ).toBe(oracle.namesSha256)
+    expect(cases).toHaveLength(oracle.outcomes.length)
+    for (const [index, [name, value]] of cases.entries()) {
+      const outcome = oracle.outcomes[index]!
+      const expected = outcome === -1 ? null : oracle.graphs[outcome]!
       const actual = guard(structuredClone(value))
       if (JSON.stringify(actual) !== JSON.stringify(expected)) {
         disagreements.push(
@@ -248,7 +260,7 @@ describe('the impact graph guard', () => {
     ).toHaveLength(count)
 
     graph.suites[count - 1]!.dependsOn = ['suite-0']
-    expect(acceptImpactGraph(graph)).toBeNull()
+    expect(guard(graph)).toBeNull()
     expect(() => parseImpactGraph(graph)).toThrow(
       'suite dependency cycle includes suite-0',
     )
@@ -264,8 +276,8 @@ describe('the impact graph guard', () => {
 
   test('returns independent objects and arrays on repeated decodes', () => {
     const input = base()
-    const first = acceptImpactGraph(input)!
-    const second = acceptImpactGraph(input)!
+    const first = guard(input)!
+    const second = guard(input)!
     ;(input['knownSources'] as string[])[0] = 'changed'
     ;(
       (input['suites'] as Record<string, unknown>[])[0]![
@@ -318,7 +330,7 @@ describe('the impact graph guard', () => {
       { pattern: 'a', reason: 'b\0c' },
     ]
     expect(guard(graph)).toBeNull()
-    expect(schema(graph)).toBeNull()
+    expect(oracle.explicit.collision).toBeNull()
   })
 
   test('detects repeated observations across interleaved and high-degree suites', () => {
@@ -345,17 +357,17 @@ describe('the impact graph guard', () => {
       suiteId: 'a',
     }
     graph['observations'] = [items[0], other, ...items.slice(1)]
-    expect(guard(graph)).toEqual(schema(graph))
+    expect(guard(graph)).toEqual(oracle.explicit.graph)
     expect(guard(graph)).not.toBeNull()
-    for (const duplicate of [
+    for (const [index, duplicate] of [
       items[0],
       items[4],
       { ...items[1], source: './src/1.ts' },
-    ]) {
+    ].entries()) {
       const duplicated = structuredClone(graph)
       ;(duplicated['observations'] as unknown[]).push(duplicate)
       expect(guard(duplicated)).toBeNull()
-      expect(schema(duplicated)).toBeNull()
+      expect(oracle.explicit.duplicates[index]).toBeNull()
       expect(() => parseImpactGraph(duplicated)).toThrow(
         'contains duplicate values',
       )
@@ -365,7 +377,7 @@ describe('the impact graph guard', () => {
       { ...items[0], kind: 'executed' },
       { ...items[0], confidence: 'observed' },
     )
-    expect(guard(variations)).toEqual(schema(variations))
+    expect(guard(variations)).toEqual(oracle.explicit.variations)
     expect(guard(variations)).not.toBeNull()
   })
 })

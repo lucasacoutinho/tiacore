@@ -334,3 +334,33 @@ impl GraphStore for TimedStore {
         self.store.purge(cache_dir)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::summarize;
+    use serde_json::json;
+    use tiacore_observe::span_book::FinishedSpan;
+
+    #[test]
+    fn summarizes_spans_by_name_and_sorts_by_total() {
+        let spans: Vec<FinishedSpan> = [("a", 5), ("b", 20), ("a", 30), ("c", 35)]
+            .into_iter()
+            .map(|(name, duration)| {
+                serde_json::from_value(json!({
+                    "attributes": {}, "durationMs": duration, "name": name,
+                    "parentSpanId": null, "spanId": "s", "startUnixNanos": "0",
+                    "status": "success", "traceId": "t"
+                }))
+                .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            serde_json::to_value(summarize(spans.into_iter())).unwrap(),
+            json!([
+                {"count": 2, "maxMilliseconds": 30.0, "name": "a", "totalMilliseconds": 35.0},
+                {"count": 1, "maxMilliseconds": 35.0, "name": "c", "totalMilliseconds": 35.0},
+                {"count": 1, "maxMilliseconds": 20.0, "name": "b", "totalMilliseconds": 20.0}
+            ])
+        );
+    }
+}

@@ -9,12 +9,9 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterAll, afterEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { execute } from '../../src/cli/main.ts'
-import { disposeHost } from '../../src/host/runtime.ts'
-
-afterAll(disposeHost)
+import { execute } from '../support/cli.ts'
 
 const directories: string[] = []
 function scratch(): string {

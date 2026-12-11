@@ -212,29 +212,32 @@ fn verifier_reports_duplicates_missing_snapshots_and_kind_changes() {
 fn malformed_or_oversize_snapshot_stops_verification_and_cleans_up() {
     let root = tempfile::tempdir().unwrap();
     let verify = TiaVerifier::new(options(root.path())).unwrap();
-    for large in [false, true] {
+    for (payload, message) in [
+        (None, "exceeds"),
+        (
+            Some(runtime(Full).to_string()),
+            "invalid TIA verification snapshot",
+        ),
+        (Some("{".to_owned()), "JSON"),
+    ] {
         let mut temp = None;
         let err = verify
             .run_with(|request| {
                 assert_eq!(request.phase, Selective);
                 temp = request.environment[TIA_VERIFICATION_DIRECTORY_ENV].clone();
-                if large {
+                if let Some(payload) = &payload {
+                    fs::write(&request.snapshot_path, payload).unwrap();
+                } else {
                     fs::File::create(&request.snapshot_path)
                         .unwrap()
                         .set_len(MAX_SNAPSHOT_BYTES + 1)
                         .unwrap();
-                } else {
-                    fs::write(&request.snapshot_path, runtime(Full).to_string()).unwrap();
                 }
                 Ok(0)
             })
             .unwrap_err();
         assert!(err.to_string().contains("snapshot.json"));
-        assert!(err.to_string().contains(if large {
-            "exceeds"
-        } else {
-            "invalid TIA verification snapshot"
-        }));
+        assert!(err.to_string().contains(message));
         assert!(!Path::new(&temp.unwrap()).exists());
         assert!(!root.path().join("out/receipt.json").exists());
     }

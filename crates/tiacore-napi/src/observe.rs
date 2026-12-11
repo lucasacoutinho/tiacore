@@ -46,6 +46,35 @@ fn duration(milliseconds: f64) -> Result<Duration> {
         .map_err(|_| invalid("expected a finite nonnegative duration in milliseconds"))
 }
 
+fn decode_finished_span(mut span: Value) -> Result<FinishedSpan> {
+    let error_message = span
+        .get_mut("errorMessage")
+        .map(Value::take)
+        .map(|message| decode::<Option<String>>(message, "span error message"))
+        .transpose()?
+        .flatten();
+    let mut span: FinishedSpan = decode(span, "finished span")?;
+    span.error_message = error_message;
+    Ok(span)
+}
+
+fn decode_finished_spans(spans: Value) -> Result<Vec<FinishedSpan>> {
+    let spans: Vec<Value> = decode(spans, "finished spans")?;
+    spans.into_iter().map(decode_finished_span).collect()
+}
+
+fn encode_finished_spans(spans: Vec<FinishedSpan>) -> Result<Value> {
+    let mut values = Vec::with_capacity(spans.len());
+    for span in spans {
+        let mut value = encode(&span)?;
+        if let (Some(error), Some(object)) = (span.error_message, value.as_object_mut()) {
+            object.insert("errorMessage".into(), Value::String(error));
+        }
+        values.push(value);
+    }
+    Ok(Value::Array(values))
+}
+
 #[napi]
 pub struct NativeObserver(Observer);
 
@@ -72,16 +101,8 @@ impl NativeObserver {
     }
 
     #[napi]
-    pub fn record_span(&self, mut span: Value) -> Result<()> {
-        let error_message = span
-            .get_mut("errorMessage")
-            .map(Value::take)
-            .map(|message| decode::<Option<String>>(message, "span error message"))
-            .transpose()?
-            .flatten();
-        let mut span: FinishedSpan = decode(span, "finished span")?;
-        span.error_message = error_message;
-        self.0.record_span(span);
+    pub fn record_span(&self, span: Value) -> Result<()> {
+        self.0.record_span(decode_finished_span(span)?);
         Ok(())
     }
 
@@ -106,7 +127,7 @@ impl NativeObserver {
 
     #[napi]
     pub fn snapshot<'env>(&self, env: &'env Env) -> Result<Unknown<'env>> {
-        encode_js(env, self.0.spans().snapshot())
+        encode_js(env, encode_finished_spans(self.0.spans().snapshot())?)
     }
 
     #[napi]
@@ -174,7 +195,7 @@ impl NativeDevtoolsServer {
 
     #[napi]
     pub fn snapshot<'env>(&self, env: &'env Env) -> Result<Unknown<'env>> {
-        encode_js(env, self.book.snapshot())
+        encode_js(env, encode_finished_spans(self.book.snapshot())?)
     }
 
     #[napi]
@@ -228,7 +249,7 @@ struct SpanRenderInput {
 
 #[napi]
 pub fn render_span_tree(spans: Value, options: Option<Value>) -> Result<String> {
-    let spans: Vec<FinishedSpan> = decode(spans, "finished spans")?;
+    let spans = decode_finished_spans(spans)?;
     let options: SpanRenderInput = options.map_or_else(
         || Ok(SpanRenderInput::default()),
         |options| decode(options, "span render options"),
@@ -247,7 +268,7 @@ pub fn render_span_tree(spans: Value, options: Option<Value>) -> Result<String> 
 
 #[napi]
 pub fn render_span_timeline(spans: Value) -> Result<String> {
-    let spans: Vec<FinishedSpan> = decode(spans, "finished spans")?;
+    let spans = decode_finished_spans(spans)?;
     Ok(span_render::render_timeline(&spans))
 }
 
@@ -257,4 +278,24 @@ pub fn probe_devtools_reachable(url: String, timeout_ms: Option<f64>) -> Result<
         &url,
         duration(timeout_ms.unwrap_or(1000.0))?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_finished_spans, encode_finished_spans, render_span_tree};
+    use serde_json::json;
+
+    #[test]
+    fn render_preserves_failed_span_error_message() {
+        let spans = json!([{
+            "attributes": {}, "durationMs": 3, "name": "tia.commit",
+            "spanId": "s", "traceId": "t", "startUnixNanos": "0",
+            "status": "failure", "errorMessage": "store is locked\nstack"
+        }]);
+        let round_trip = encode_finished_spans(decode_finished_spans(spans).unwrap()).unwrap();
+        assert_eq!(round_trip[0]["errorMessage"], "store is locked\nstack");
+        let text = render_span_tree(round_trip, None).unwrap();
+        assert!(text.contains("store is locked"), "{text}");
+        assert!(!text.contains("stack"), "{text}");
+    }
 }

@@ -1,14 +1,14 @@
-import * as Cause from 'effect/Cause'
-import * as Exit from 'effect/Exit'
-import * as Option from 'effect/Option'
 import { describe, expect, test, vi } from 'vitest'
 
-import type { RunPlan, TiaRuntimeGraph } from '../../src/core/runtime.ts'
+import {
+  GRAPH_SCHEMA_VERSION,
+  type RunPlan,
+  type TiaRuntimeGraph,
+} from '../../src/core/runtime.ts'
 import {
   configuredRunnerName,
   runnerName,
 } from '../../src/runners/playwright/names.ts'
-import { runExit } from '../../src/host/runtime.ts'
 import {
   MAX_FILTER_CHARACTERS,
   cachedTestCount,
@@ -17,10 +17,7 @@ import {
   run,
   runnerFingerprint,
 } from '../../src/runners/playwright/program.ts'
-import {
-  frameworkAdapters,
-  frameworkFingerprint,
-} from '../../src/engine/edges/index.ts'
+import { frameworkFingerprint } from '../../src/native/framework.ts'
 import {
   evidenceProblems,
   readReport,
@@ -129,7 +126,7 @@ describe('path filters', () => {
 })
 
 describe('graph identity', () => {
-  const adapters = frameworkAdapters(undefined)
+  const adapters = undefined
   const identity = (runArguments: string[]) =>
     runnerFingerprint('config', adapters, undefined, undefined, runArguments)
 
@@ -194,7 +191,7 @@ const graph = (results: ReturnType<typeof result>[]): TiaRuntimeGraph => ({
   edges: {},
   fingerprint: '',
   results: Object.fromEntries(results.map((entry) => [entry.id, entry])),
-  schema: 5,
+  schema: GRAPH_SCHEMA_VERSION,
   testCoverage: {},
   testEdges: {},
   updatedAt: '',
@@ -353,11 +350,9 @@ describe('engine failures', () => {
       vi.stubEnv('TIA_VERIFICATION_DIRECTORY', join(directory, 'verification'))
       vi.stubEnv('TIA_VERIFICATION_PHASE', 'sideways')
 
-      const exit = await runExit(run({ log: false, root: directory }, []))
-
-      if (!Exit.isFailure(exit)) throw new Error('expected the run to fail')
-      const failure = Cause.findErrorOption(exit.cause)
-      expect(Option.getOrUndefined(failure)).toMatchObject({
+      await expect(
+        run({ log: false, root: directory }, []),
+      ).rejects.toMatchObject({
         _tag: 'TiaInvalid',
         message: 'TIA_VERIFICATION_PHASE must be selective or full',
       })

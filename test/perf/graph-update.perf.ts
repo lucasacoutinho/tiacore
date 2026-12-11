@@ -1,9 +1,7 @@
-import * as Effect from 'effect/Effect'
 import { expect, test } from 'vitest'
 
 import type { CachedTestResult, TiaTestEdge } from '../../src/core/runtime.ts'
-import { updateGraph } from '../../src/engine/state/update.ts'
-import { EngineLive } from '../engine/support/layers.ts'
+import { updateRuntimeGraph } from '../../src/native/store.ts'
 import { median } from '../support/stats.ts'
 
 function recordCases(fileCount: number) {
@@ -16,23 +14,22 @@ function recordCases(fileCount: number) {
     results.set(id, { id, file, fullName: id, state: 'passed' })
     testEdges.set(id, { file, files: [file, 'src/shared.ts'] })
   }
-  return updateGraph({
-    root: '.',
-    previous: null,
-    header: {
-      baseline: { sha: 'head', workingTree: {} },
-      complete: true,
-      coverageComplete: false,
-      fingerprint: 'perf',
-      partition: null,
-      updatedAt: new Date(0).toISOString(),
-    },
-    results,
-    testEdges,
-    executedFiles: files,
-    fullyExecutedFiles: files,
-    presentFiles: files,
-  }).pipe(Effect.provide(EngineLive))
+  return () =>
+    updateRuntimeGraph({
+      root: '.',
+      header: {
+        baseline: { sha: 'head', workingTree: {} },
+        complete: true,
+        coverageComplete: false,
+        fingerprint: 'perf',
+        updatedAt: new Date(0).toISOString(),
+      },
+      results: Object.fromEntries(results),
+      testEdges: Object.fromEntries(testEdges),
+      executedFiles: files,
+      fullyExecutedFiles: files,
+      presentFiles: files,
+    })
 }
 
 test('recording the same cases across more files avoids a scan per file', async () => {
@@ -40,7 +37,7 @@ test('recording the same cases across more files avoids a scan per file', async 
   const spread = recordCases(512)
   const measure = async (run: typeof compact) => {
     const start = performance.now()
-    const graph = await Effect.runPromise(run)
+    const graph = run()
     const elapsed = performance.now() - start
     expect(Object.keys(graph.results)).toHaveLength(4096)
     return elapsed

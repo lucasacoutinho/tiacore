@@ -97,6 +97,31 @@ fn put_to_directory_with_time(
     retention: Retention,
     issued_ms: Option<i64>,
 ) -> Result<ArtifactSinkResult, TiaError> {
+    put_with_prune(
+        directory,
+        base_url,
+        input,
+        retention,
+        issued_ms,
+        prune_artifact_directory_at,
+        |message| eprintln!("{message}"),
+    )
+}
+
+fn put_with_prune(
+    directory: &Path,
+    base_url: Option<&str>,
+    input: ArtifactSinkInput<'_>,
+    retention: Retention,
+    issued_ms: Option<i64>,
+    prune: impl FnOnce(
+        &Path,
+        tiacore_core::retention::RetentionPolicy,
+        &[u8],
+        i64,
+    ) -> std::io::Result<()>,
+    warn: impl FnOnce(String),
+) -> Result<ArtifactSinkResult, TiaError> {
     if !is_safe_relative_path(input.key) || input.key.starts_with("..") {
         return Err(TiaError::Invalid(ESCAPES_DIRECTORY.into()));
     }
@@ -158,17 +183,26 @@ fn put_to_directory_with_time(
         .map_err(|error| failed(error.error))?;
     if input.key == MANIFEST_KEY
         && let Some(policy) = resolve_retention(retention)
-        && let Err(error) = prune_artifact_directory_at(
-            directory,
-            policy,
-            input.body,
-            issued_ms.unwrap_or_else(now_ms),
-        )
     {
-        eprintln!(
-            "TIA could not prune the artifact directory {}: {error}",
-            directory.display()
-        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            prune(
+                directory,
+                policy,
+                input.body,
+                issued_ms.unwrap_or_else(now_ms),
+            )
+        }));
+        let error = match result {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error.to_string()),
+            Err(_) => Some("pruning panicked".into()),
+        };
+        if let Some(error) = error {
+            warn(format!(
+                "TIA could not prune the artifact directory {}: {error}",
+                directory.display()
+            ));
+        }
     }
     Ok(ArtifactSinkResult { id: None, url })
 }
@@ -183,4 +217,56 @@ fn temporary_sibling(parent: &Path) -> std::io::Result<NamedTempFile> {
     }
     #[cfg(not(unix))]
     NamedTempFile::new_in(parent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn manifest_write_survives_prune_errors_and_panics_with_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = br#"{"version":1,"artifacts":[]}"#;
+        let warnings = RefCell::new(Vec::new());
+        let archives = [
+            "tiacore-000000000000000000000001.zip",
+            "tiacore-000000000000000000000002.zip",
+        ];
+        for archive in archives {
+            fs::write(dir.path().join(archive), b"archive").unwrap();
+        }
+        for panic in [false, true] {
+            let result = put_with_prune(
+                dir.path(),
+                None,
+                ArtifactSinkInput {
+                    body,
+                    content_type: "application/json",
+                    key: MANIFEST_KEY,
+                    sha256: "unused",
+                },
+                Retention::Default,
+                None,
+                |_, _, _, _| {
+                    if panic {
+                        panic!("listing exploded")
+                    }
+                    Err(std::io::Error::other("listing failed"))
+                },
+                |message| warnings.borrow_mut().push(message),
+            )
+            .unwrap();
+            assert_eq!(result.url, "./manifest.json");
+            assert_eq!(fs::read(dir.path().join(MANIFEST_KEY)).unwrap(), body);
+            assert!(archives
+                .iter()
+                .all(|archive| dir.path().join(archive).exists()));
+        }
+        let warnings = warnings.into_inner();
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings
+            .iter()
+            .all(|message| message.contains("TIA could not prune the artifact directory")));
+    }
 }

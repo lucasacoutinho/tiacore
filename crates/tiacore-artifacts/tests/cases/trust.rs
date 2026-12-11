@@ -308,3 +308,31 @@ fn digest_failure_precedes_expiry_and_errors_exclude_private_material() {
         assert_eq!(error.to_string(), reason);
     }
 }
+
+#[test]
+fn invalid_clock_and_nonfinite_age_preserve_trust_verdicts() {
+    let graph = graph("fp");
+    let mut trust = policy();
+    let attestation = create_artifact_attestation(claim(), &signing()).unwrap();
+    let invalid = verify_artifact_attestation(VerifyArtifactInput {
+        now_ms: Some(i64::MIN),
+        ..input(Some(&attestation), &graph, &trust)
+    });
+    assert!(!invalid.trusted);
+    assert_eq!(invalid.reason, "artifact attestation is not valid yet");
+    for (age, trusted) in [
+        (f64::NAN, false),
+        (f64::NEG_INFINITY, false),
+        (f64::INFINITY, true),
+    ] {
+        trust.max_age_seconds = Some(age);
+        let result = verify_artifact_attestation(input(Some(&attestation), &graph, &trust));
+        assert_eq!(result.trusted, trusted);
+        if !trusted {
+            assert_eq!(
+                result.reason,
+                "artifact attestation exceeds the allowed age"
+            );
+        }
+    }
+}

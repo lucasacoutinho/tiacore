@@ -159,6 +159,9 @@ struct VerificationInput {
     graph_sha256: Option<String>,
     now_ms: Option<i64>,
     now: Option<String>,
+    #[serde(default)]
+    invalid_now: bool,
+    non_finite_max_age: Option<String>,
     policy: Option<TrustInput>,
     runner: Option<String>,
 }
@@ -166,20 +169,35 @@ struct VerificationInput {
 #[napi]
 pub fn verify_artifact_attestation(input: Value) -> Result<Value> {
     let input: VerificationInput = decode(input, "artifact verification input")?;
-    let now_ms = match (input.now_ms, input.now) {
-        (Some(now), _) => Some(now),
-        (None, Some(now)) => Some(
-            DateTime::parse_from_rfc3339(&now)
-                .map_err(|_| invalid("artifact verification time must be an RFC 3339 timestamp"))?
-                .timestamp_millis(),
-        ),
-        (None, None) => None,
+    let now_ms = if input.invalid_now {
+        Some(i64::MIN)
+    } else {
+        match (input.now_ms, input.now) {
+            (Some(now), _) => Some(now),
+            (None, Some(now)) => Some(
+                DateTime::parse_from_rfc3339(&now)
+                    .map_err(|_| {
+                        invalid("artifact verification time must be an RFC 3339 timestamp")
+                    })?
+                    .timestamp_millis(),
+            ),
+            (None, None) => None,
+        }
     };
     let attestation = input
         .attestation
         .as_ref()
         .and_then(parse_artifact_attestation);
-    let policy = input.policy.map(Into::into);
+    let mut policy: Option<TiaArtifactTrustPolicy> = input.policy.map(Into::into);
+    if let Some(age) = input.non_finite_max_age {
+        let age = match age.as_str() {
+            "NaN" => f64::NAN,
+            "Infinity" => f64::INFINITY,
+            "-Infinity" => f64::NEG_INFINITY,
+            _ => return Err(invalid("invalid non-finite maximum attestation age")),
+        };
+        policy.get_or_insert_with(Default::default).max_age_seconds = Some(age);
+    }
     encode(trust::verify_artifact_attestation(VerifyArtifactInput {
         attestation: attestation.as_ref(),
         graph: &input.graph,
@@ -328,6 +346,7 @@ pub fn publish_graph(options: Value, promoted: bool) -> Result<Value> {
 pub async fn publish_graph_async(
     options: Value,
     promoted: bool,
+    now_ms: i64,
     name: Option<String>,
     callback: Option<SinkCallback>,
 ) -> Result<Value> {
@@ -338,7 +357,10 @@ pub async fn publish_graph_async(
         });
         let options = decode::<PublishInput>(options, "artifact publisher options")?
             .into_options(sink.as_ref().map(|sink| sink as &dyn ArtifactSink))?;
-        encode(publish::publish_graph(&options, promoted, &*FILE_STORE).map_err(native_error)?)
+        encode(
+            publish::publish_graph_at(&options, promoted, &*FILE_STORE, now_ms)
+                .map_err(native_error)?,
+        )
     })
     .await
 }
@@ -452,6 +474,7 @@ impl TryFrom<Value> for SourcesInput {
 
     fn try_from(value: Value) -> std::result::Result<Self, Self::Error> {
         match value {
+            Value::Array(entries) if entries.is_empty() => Ok(Self(Vec::new())),
             Value::Array(entries) => {
                 let is_source = |entry: &Value| {
                     entry.is_array()
@@ -793,11 +816,37 @@ fn merge_fragments(fragments: &[&TiaRuntimeGraph]) -> Option<restore::PartitionM
 
 #[napi]
 pub fn restore_graph_from_sources(input: Value) -> Result<Value> {
-    let input: RestoreInput = decode(input, "artifact restore input")?;
-    let mut providers = input
+    let mut input: RestoreInput = decode(input, "artifact restore input")?;
+    let providers = input
         .sources
+        .take()
         .map(SourcesInput::into_providers)
         .unwrap_or_default();
+    restore_with_providers(input, providers)
+}
+
+#[napi]
+pub async fn restore_graph_from_sources_async(
+    input: Value,
+    callback: Option<JsonCallback>,
+) -> Result<Value> {
+    blocking(move || {
+        let mut input: RestoreInput = decode(input, "artifact restore input")?;
+        let providers = input
+            .sources
+            .take()
+            .map(|sources| sources.with_callback(callback))
+            .transpose()?
+            .unwrap_or_default();
+        restore_with_providers(input, providers)
+    })
+    .await
+}
+
+fn restore_with_providers(
+    input: RestoreInput,
+    mut providers: Vec<Box<dyn ArtifactProvider + Send>>,
+) -> Result<Value> {
     if let Some(candidates) = input.candidates {
         providers.push(preloaded(None, candidates));
     }
@@ -824,4 +873,18 @@ pub fn restore_graph_from_sources(input: Value) -> Result<Value> {
         )
         .map_err(native_error)?,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_sources_do_not_enable_artifact_restore() {
+        let sources: SourcesInput = serde_json::from_value(json!([])).unwrap();
+        assert!(sources.into_providers().is_empty());
+
+        let sources: SourcesInput = serde_json::from_value(json!([[]])).unwrap();
+        assert_eq!(sources.into_providers().len(), 1);
+    }
 }

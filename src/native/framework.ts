@@ -1,11 +1,11 @@
 import type {
   TiaFrameworkEdgeContext,
+  TiaFrameworkEdgeAdapter,
   TiaFrameworkOptions,
 } from '../core/framework.ts'
-import {
-  builtinFrameworkFingerprint,
-  discoverFrameworkEdges,
-} from './engine.ts'
+import { builtinFrameworkFingerprint } from './engine.ts'
+import type { NativeFrameworkOptions } from './binding-types.ts'
+import { binding, nativeFunction } from './binding.ts'
 import { errorMessage } from './errors.ts'
 import { resolveCacheDir, trackedFile } from './paths.ts'
 
@@ -16,6 +16,34 @@ function configured(options: TiaFrameworkOptions = {}) {
     callbacks: adapters === undefined ? [] : [adapters].flat(),
   }
 }
+
+export const tablesFromSql = nativeFunction((addon) => addon.tablesFromSql)
+export const matchingFrameworkFiles = nativeFunction(
+  (addon) => addon.matchingFrameworkFiles,
+)
+
+export function frameworkAdapter(
+  name: keyof NativeFrameworkOptions,
+  options: NativeFrameworkOptions,
+): TiaFrameworkEdgeAdapter {
+  const native = new (binding().NativeFrameworkEdges)(options)
+  const fingerprints = JSON.parse(builtinFrameworkFingerprint(options)) as {
+    name: string
+    fingerprint: string
+  }[]
+  const identity = fingerprints.find((entry) => entry.name === name)
+  if (identity === undefined)
+    throw new Error(`Missing framework adapter ${name}`)
+  return {
+    ...identity,
+    resolve: (context) => native.resolveAdapter(name, context),
+  }
+}
+
+const resolvedBuiltins = new WeakMap<
+  TiaFrameworkOptions,
+  InstanceType<ReturnType<typeof binding>['NativeFrameworkEdges']>
+>()
 
 export function frameworkFingerprint(
   options: TiaFrameworkOptions | undefined,
@@ -39,9 +67,14 @@ export function resolveFrameworkEdges(
 ): { files: string[]; complete: boolean } {
   if (options === undefined) return { files: [], complete: true }
   const { builtins, callbacks } = configured(options)
-  const native = discoverFrameworkEdges({ ...context, options: builtins })
+  let resolver = resolvedBuiltins.get(options)
+  if (resolver === undefined) {
+    resolver = new (binding().NativeFrameworkEdges)(builtins)
+    resolvedBuiltins.set(options, resolver)
+  }
+  const native = resolver.resolve(context)
+  if (!native.complete) return { complete: false, files: [] }
   const files = new Set(native.files)
-  let { complete } = native
   for (const adapter of callbacks) {
     try {
       for (const path of adapter.resolve(context)) {
@@ -53,11 +86,11 @@ export function resolveFrameworkEdges(
         if (file !== null) files.add(file)
       }
     } catch (error) {
-      complete = false
       warn(
         `TIA framework edge adapter ${adapter.name} failed: ${errorMessage(error)}`,
       )
+      return { complete: false, files: [] }
     }
   }
-  return { complete, files: [...files].sort() }
+  return { complete: true, files: [...files].sort() }
 }

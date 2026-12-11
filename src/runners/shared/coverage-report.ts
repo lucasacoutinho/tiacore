@@ -45,8 +45,42 @@ export function renderCoverageReports(
   const coverageMap = coverageLibrary.createCoverageMap(
     mergeCoverage({ graph, root }),
   )
-  const includes = globMatcher(options.include ?? [])
-  const excludes = globMatcher(options.exclude)
+  const { warnings } = selectCoverage(coverageMap, root, options)
+  const context = reportLibrary.createContext({
+    coverageMap,
+    dir: options.reportsDirectory,
+    sourceFinder: (file) => readFileSync(file, 'utf8'),
+    watermarks: options.watermarks,
+  })
+  for (const reporter of options.reporters) {
+    createReporter(reporter.name, {
+      projectRoot: root,
+      skipFull: options.skipFull,
+      ...reporter.options,
+    }).execute(context)
+  }
+  const { autoUpdate: _autoUpdate, ...thresholds } = options.thresholds ?? {}
+  return {
+    files: coverageMap.files().length,
+    thresholdFailures:
+      options.thresholds === null
+        ? []
+        : evaluateCoverageThresholds({
+            coverage: coverageMap.toJSON() as TiaCoverageMap,
+            root,
+            thresholds,
+          }),
+    warnings,
+  }
+}
+
+export function selectCoverage(
+  coverageMap: ReturnType<typeof coverageLibrary.createCoverageMap>,
+  root: string,
+  options: TiaCoverageRuntime,
+) {
+  const includes = globMatcher(options.include ?? [], true)
+  const excludes = globMatcher(options.exclude, true)
   const matches = (matcher: (file: string) => boolean, path: string) =>
     matcher(slash(path)) || matcher(slash(relative(root, path)))
   const selected = (file: string) =>
@@ -79,31 +113,20 @@ export function renderCoverageReports(
     }
   }
 
-  const context = reportLibrary.createContext({
-    coverageMap,
-    dir: options.reportsDirectory,
-    sourceFinder: (file) => readFileSync(file, 'utf8'),
-    watermarks: options.watermarks,
-  })
-  for (const reporter of options.reporters) {
-    createReporter(reporter.name, {
-      projectRoot: root,
-      skipFull: options.skipFull,
-      ...reporter.options,
-    }).execute(context)
-  }
-  const { autoUpdate: _autoUpdate, ...thresholds } = options.thresholds ?? {}
-  return {
-    files: coverageMap.files().length,
-    thresholdFailures:
-      options.thresholds === null
-        ? []
-        : evaluateCoverageThresholds({
-            coverage: coverageMap.toJSON() as TiaCoverageMap,
-            root,
-            thresholds,
-          }),
-    warnings,
+  return { coverage: coverageMap, warnings }
+}
+
+export function writeCoverageReports(
+  graph: TiaRuntimeGraph,
+  root: string,
+  options: TiaCoverageRuntime,
+) {
+  try {
+    return renderCoverageReports(graph, root, options)
+  } catch (cause) {
+    throw Object.assign(new Error(errorMessage(cause), { cause }), {
+      _tag: 'TiaIo',
+    })
   }
 }
 
@@ -122,7 +145,7 @@ export function coverageReport(
       Object.values(graph.results).some((result) => result.state === 'failed')
     )
       return null
-    const report = renderCoverageReports(graph, root, options)
+    const report = writeCoverageReports(graph, root, options)
     if (log) {
       for (const warning of report.warnings) console.warn(warning)
       for (const failure of report.thresholdFailures)

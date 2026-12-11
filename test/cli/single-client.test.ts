@@ -5,38 +5,20 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import * as Effect from 'effect/Effect'
-import * as Exit from 'effect/Exit'
-import * as Scope from 'effect/Scope'
 import { afterEach, describe, expect, test } from 'vitest'
 
-import { startDevtoolsServer } from '../../src/host/devtools-server.ts'
-import {
-  disposeHost,
-  IDLE_DISPOSE_MS,
-  runExit,
-  runPromise,
-} from '../../src/host/runtime.ts'
-import { SpanBook } from '../../src/host/span-book.ts'
+import { startDevtools } from '../../src/native/observe.ts'
+import type { SpanSummary } from '../../src/native/binding-types.ts'
 
-// One observability client per process. `tiacore doctor --perf` is the one
-// command that runs engine code (prepare and commit, through `runPromise`)
-// from inside the CLI program, so it reaches both of the places that used to
-// build their own exporters: the CLI layer and the process-wide runtime.
+// The CLI and its prepare and commit operations share one observability client.
 
 const cli = fileURLToPath(new URL('../../dist/entries/cli.js', import.meta.url))
 
 const directories: string[] = []
-const servers: (() => Promise<void>)[] = []
-const saved: Record<string, string | undefined> = {}
+const servers: (() => void)[] = []
 
-afterEach(async () => {
-  await disposeHost()
-  for (const stop of servers.splice(0)) await stop()
-  for (const [key, value] of Object.entries(saved)) {
-    if (value === undefined) delete process.env[key]
-    else process.env[key] = value
-  }
+afterEach(() => {
+  for (const stop of servers.splice(0)) stop()
   for (const path of directories.splice(0))
     rmSync(path, { force: true, recursive: true })
 })
@@ -47,17 +29,17 @@ function scratch(): string {
   return path
 }
 
-/** A devtools server on a free port that files what it receives in `book`. */
-async function listen(book: SpanBook): Promise<number> {
-  const scope = Scope.makeUnsafe()
-  const running = await Effect.runPromise(
-    startDevtoolsServer({ book, metricsIntervalMs: 50, port: 0 }).pipe(
-      Scope.provide(scope),
-    ),
-  )
-  Effect.runFork(Effect.forkIn(running.serve, scope))
-  servers.push(() => Effect.runPromise(Scope.close(scope, Exit.void)))
-  return running.port
+function listen(): { port: number; summary: () => Promise<SpanSummary> } {
+  const server = startDevtools(0, 50)
+  servers.push(() => server.close())
+  const port = Number(new URL(server.url()).port)
+  return {
+    port,
+    summary: async () =>
+      (
+        await fetch(`http://127.0.0.1:${port}/summary`)
+      ).json() as Promise<SpanSummary>,
+  }
 }
 
 interface Finished {
@@ -84,25 +66,16 @@ function tiacore(
   })
 }
 
-async function until(ready: () => boolean, timeoutMs = 15_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (!ready()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${ready}`)
-    await new Promise((resolve) => setTimeout(resolve, 20))
-  }
-}
-
 describe('one client per process', () => {
   test('a command and the engine runs it starts share one devtools connection', async () => {
-    const book = new SpanBook()
-    const port = await listen(book)
+    const server = listen()
+    const port = server.port
     const finished = await tiacore(scratch(), ['doctor', '--perf', '--json'], {
       TIACORE_DEVTOOLS: `ws://localhost:${port}`,
     })
     expect(finished.code, finished.stderr).toBe(0)
     expect(finished.stderr).toBe('')
-    await until(() => book.summary().clients === 0)
-    const summary = book.summary()
+    const summary = await server.summary()
     // Both layers of the program reported: the CLI command and the engine.
     expect(summary.names.map((stats) => stats.name)).toEqual(
       expect.arrayContaining(['tia.cli.doctor', 'tia.prepare', 'tia.commit']),
@@ -136,9 +109,7 @@ describe('one client per process', () => {
         { TIACORE_OTLP_URL: `http://127.0.0.1:${address.port}` },
       )
       expect(finished.code, finished.stderr).toBe(0)
-      // Every exporter stack sends what it holds once when it closes. Effect
-      // also sends on an interval (5 s for traces, 10 s for metrics), and the
-      // run ends well inside it, so one stack is one request per signal.
+      // One exporter stack sends one request per signal on shutdown.
       expect(requests.filter((url) => url.endsWith('/v1/traces'))).toHaveLength(
         1,
       )
@@ -149,33 +120,4 @@ describe('one client per process', () => {
       await new Promise((resolve) => collector.close(resolve))
     }
   }, 60_000)
-
-  test('runExit and runPromise run on the same runtime', async () => {
-    const book = new SpanBook()
-    const port = await listen(book)
-    saved['TIACORE_DEVTOOLS'] = process.env['TIACORE_DEVTOOLS']
-    process.env['TIACORE_DEVTOOLS'] = `ws://localhost:${port}`
-    const nested = Effect.fn('tia.test.outer')(function* () {
-      yield* Effect.promise(() =>
-        runPromise(Effect.void.pipe(Effect.withSpan('tia.test.inner'))),
-      )
-    })
-    // A pause longer than the idle limit between the two runs must not close
-    // the runtime under the command that is still running.
-    const exit = await runExit(
-      nested().pipe(
-        Effect.andThen(Effect.sleep(IDLE_DISPOSE_MS + 200)),
-        Effect.andThen(nested()),
-      ),
-    )
-    expect(Exit.isSuccess(exit)).toBe(true)
-    await disposeHost()
-    await until(() => book.summary().clients === 0)
-    const summary = book.summary()
-    expect(summary.names.map((stats) => stats.name).sort()).toEqual([
-      'tia.test.inner',
-      'tia.test.outer',
-    ])
-    expect(summary.connections).toBe(1)
-  })
 })

@@ -3,39 +3,27 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import * as Effect from 'effect/Effect'
-import * as Layer from 'effect/Layer'
-import * as ManagedRuntime from 'effect/ManagedRuntime'
-import { afterAll, afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test } from 'vitest'
 
 import type {
-  Baseline,
   RunPlan,
   RuntimePlanOptions,
   TiaRuntimeGraph,
 } from '../../src/core/runtime.ts'
-import { beginRun } from '../../src/engine/lifecycle.ts'
+import { CoreRun } from '../../src/native/core.ts'
+import { captureBaseline, fingerprintProject } from '../../src/native/engine.ts'
 import {
-  baselinesMemory,
-  type MemoryProject,
-} from '../../src/engine/baseline/memory.ts'
-import { Baselines, GraphStore } from '../../src/engine/ports.ts'
-import { GraphStoreMemory } from '../../src/engine/state/memory-store.ts'
+  commitRuntimeGraph,
+  purgeRuntimeGraph,
+} from '../../src/native/store.ts'
 import { commit, init, put, scratch, cleanupScratch } from './support/repos.ts'
 import { baseGraph } from './support/graphs.ts'
-import { EngineLive } from './support/layers.ts'
-
-// Planning goes through `beginRun`, which reads the stored graph and asks
-// `Baselines` what changed, so each scenario stores its graph first. The plan's
-// baseline reason names the local store as the source of the graph.
-
-const live = ManagedRuntime.make(EngineLive)
-afterAll(() => live.dispose())
 
 const temporaryDirectories: string[] = []
 
@@ -66,12 +54,8 @@ const options: RuntimePlanOptions = {
 
 const CACHE_PREFIX = '.tia'
 
-function capture(root: string): Promise<Baseline | null> {
-  return live.runPromise(
-    Effect.flatMap(Baselines, (baselines) =>
-      baselines.capture(root, [CACHE_PREFIX]),
-    ),
-  )
+function capture(root: string) {
+  return captureBaseline(root, [CACHE_PREFIX])
 }
 
 async function graph(root: string): Promise<TiaRuntimeGraph> {
@@ -111,29 +95,30 @@ function plan(
   cached: TiaRuntimeGraph,
   request: PlanRequest = {},
 ): Promise<RunPlan> {
-  const cacheDir = join(root, CACHE_PREFIX, 'plan')
-  return live.runPromise(
-    Effect.gen(function* () {
-      const store = yield* GraphStore
-      yield* store.purge(cacheDir)
-      yield* store.commit(cacheDir, {
-        expected: null,
-        expectedDigest: null,
-        graph: cached,
-      })
-      const begun = yield* beginRun<never>({
-        cacheDir,
-        ...(request.coverageRequested === undefined
-          ? {}
-          : { coverageRequested: request.coverageRequested }),
-        ignoredPrefixes: [CACHE_PREFIX],
-        options: request.options ?? options,
-        root,
-        snapshot: { baseline: null, fingerprint: cached.fingerprint },
-      })
-      return begun.plan
-    }),
-  )
+  const core = new CoreRun({
+    cacheDir: CACHE_PREFIX,
+    ...(request.options ?? options),
+    ...(request.coverageRequested === undefined
+      ? {}
+      : { coverage: request.coverageRequested }),
+    files: ['test/**/*.test.ts'],
+    log: false,
+    projectCache: true,
+    root,
+    runner: 'plan',
+  })
+  const fingerprint = fingerprintProject({
+    root,
+    options: core.options,
+    environment: { nodeVersion: process.version },
+  })
+  purgeRuntimeGraph(core.cacheDir)
+  commitRuntimeGraph(core.cacheDir, {
+    expected: null,
+    expectedDigest: null,
+    graph: { ...cached, fingerprint },
+  })
+  return core.prepare()
 }
 
 describe('run planning', () => {
@@ -516,74 +501,28 @@ describe('run planning', () => {
 // The same planner over the in-memory adapters. Test files still have to exist
 // on disk, because the lifecycle checks them there; their content is irrelevant.
 
-describe('run planning over in-memory adapters', () => {
-  const FILES = {
-    'package.json': 'h-package',
-    'src/a.ts': 'h-a',
-    'src/b.ts': 'h-b',
-    'test/a.test.ts': 'h-ta',
-    'test/b.test.ts': 'h-tb',
+async function fixturePlan(
+  prepare: (files: Record<string, string>, cached: TiaRuntimeGraph) => void,
+  request: PlanRequest = {},
+): Promise<RunPlan> {
+  const root = fixture()
+  const cached = await graph(root)
+  const files: Record<string, string> = {}
+  prepare(files, cached)
+  for (const [file, content] of Object.entries(files)) {
+    if (content === '<unavailable>') {
+      rmSync(join(root, file))
+      mkdirSync(join(root, 'unavailable'))
+      symlinkSync(join(root, 'unavailable'), join(root, file))
+    } else put(root, file, content)
   }
+  return plan(root, cached, request)
+}
 
-  async function memoryPlan(
-    prepare: (project: MemoryProject, cached: TiaRuntimeGraph) => void,
-    request: PlanRequest = {},
-  ): Promise<RunPlan> {
-    const root = scratch('tiacore-plan-memory-')
-    for (const file of Object.keys(FILES)) put(root, file)
-    const project: MemoryProject = {
-      commits: [{ files: { ...FILES }, sha: 'c1' }],
-      files: { ...FILES },
-    }
-    const projects = new Map([[root, project]])
-    const cacheDir = join(root, CACHE_PREFIX, 'plan')
-    const layer = Layer.mergeAll(GraphStoreMemory, baselinesMemory(projects))
-    return Effect.runPromise(
-      Effect.gen(function* () {
-        const baseline = yield* Effect.flatMap(Baselines, (baselines) =>
-          baselines.capture(root, [CACHE_PREFIX]),
-        )
-        if (baseline === null) throw new Error('expected a memory baseline')
-        const cached = baseGraph({
-          baseline,
-          coverageComplete: true,
-          results: {
-            a: {
-              file: 'test/a.test.ts',
-              fullName: 'a',
-              id: 'a',
-              state: 'passed',
-            },
-            b: {
-              file: 'test/b.test.ts',
-              fullName: 'b',
-              id: 'b',
-              state: 'failed',
-            },
-          },
-        })
-        prepare(project, cached)
-        const store = yield* GraphStore
-        yield* store.commit(cacheDir, {
-          expected: null,
-          expectedDigest: null,
-          graph: cached,
-        })
-        const begun = yield* beginRun<never>({
-          cacheDir,
-          ignoredPrefixes: [CACHE_PREFIX],
-          options: request.options ?? options,
-          root,
-          snapshot: { baseline: null, fingerprint: cached.fingerprint },
-        })
-        return begun.plan
-      }).pipe(Effect.provide(layer)),
-    )
-  }
-
+describe('run planning against a stored baseline', () => {
   test('selects the dependents of a changed file and reruns cached failures', async () => {
-    const result = await memoryPlan((project) => {
-      project.files['src/a.ts'] = 'h-a-edited'
+    const result = await fixturePlan((project) => {
+      project['src/a.ts'] = 'h-a-edited'
     })
     expect(result).toMatchObject({
       affectedTestIds: ['a', 'b'],
@@ -595,7 +534,7 @@ describe('run planning over in-memory adapters', () => {
   })
 
   test('replays everything when only a passing result is cached', async () => {
-    const result = await memoryPlan((_, cached) => {
+    const result = await fixturePlan((_, cached) => {
       cached.results.b!.state = 'passed'
     })
     expect(result).toMatchObject({
@@ -608,9 +547,8 @@ describe('run planning over in-memory adapters', () => {
   })
 
   test('falls back to the full suite for an unknown untracked file', async () => {
-    const result = await memoryPlan((project) => {
-      project.files['src/styles.css'] = 'h-css'
-      project.untracked = ['src/styles.css']
+    const result = await fixturePlan((project) => {
+      project['src/styles.css'] = 'h-css'
     })
     expect(result.mode).toBe('record')
     expect(result.decisions).toEqual([
@@ -622,8 +560,8 @@ describe('run planning over in-memory adapters', () => {
   })
 
   test('fails closed when a changed file cannot be read', async () => {
-    const result = await memoryPlan((project) => {
-      project.files['src/a.ts'] = '<unavailable>'
+    const result = await fixturePlan((project) => {
+      project['src/a.ts'] = '<unavailable>'
     })
     expect(result.mode).toBe('record')
     expect(result.reason).toContain('recorded commit is unavailable')
@@ -632,16 +570,15 @@ describe('run planning over in-memory adapters', () => {
   test('ignores temporary tool files and never ignores a structural file', async () => {
     const temporary =
       'vitest.config.ts.timestamp-1785371646448-fd4ecc6d85bf58.mjs'
-    const ignored = await memoryPlan((project, cached) => {
+    const ignored = await fixturePlan((project, cached) => {
       cached.results.b!.state = 'passed'
-      project.files[temporary] = 'h-temp'
-      project.untracked = [temporary]
+      project[temporary] = 'h-temp'
     })
     expect(ignored).toMatchObject({ changedFiles: [], mode: 'replay' })
 
-    const structural = await memoryPlan(
+    const structural = await fixturePlan(
       (project) => {
-        project.files['package.json'] = 'h-package-edited'
+        project['package.json'] = 'h-package-edited'
       },
       { options: { ...options, ignoreChanges: ['**/*'] } },
     )

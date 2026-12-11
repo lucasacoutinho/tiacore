@@ -1,16 +1,35 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 
-import {
-  matchesRuntimeGraphSchema,
-  RuntimeGraph,
-} from '../../src/wire/runtime-graph.ts'
-import { isStoredGraph } from '../../src/wire/stored-graph.ts'
+import { parseRuntimeGraph } from '../../src/native/protocol.ts'
 import { coverageGraph } from '../engine/support/graphs.ts'
 
-// The store validates with a hand-written guard because the Schema guard is
-// five times slower on a 2,000-test graph. This test pins the two together:
-// every single-point mutation of a graph that uses every field, over a grid of
-// hostile values, must be accepted or rejected by both alike.
+// Captured from the pre-Stage 5A RuntimeGraph schema. The mutation names
+// digest pins the order of the original single-point sweep.
+const oracle = JSON.parse(
+  readFileSync(new URL('./stored-graph-oracle.json', import.meta.url), 'utf8'),
+) as {
+  fields: string[]
+  namesSha256: string
+  outcomes: string
+  proto: boolean
+  explicit: {
+    rich: boolean
+    future: boolean
+    missing: boolean[]
+    partitions: boolean[]
+    primitives: boolean[]
+  }
+}
+
+function isStoredGraph(value: unknown): boolean {
+  try {
+    return parseRuntimeGraph(value) !== null
+  } catch {
+    return false
+  }
+}
 
 type Mutable = Record<string, any>
 type Path = ReadonlyArray<number | string>
@@ -129,18 +148,24 @@ function mutationsOf(graph: Mutable): Mutation[] {
 describe('stored-graph guard', () => {
   test('accepts the rich graph, as the Schema does', () => {
     expect(isStoredGraph(rich())).toBe(true)
-    expect(matchesRuntimeGraphSchema(rich())).toBe(true)
+    expect(oracle.explicit.rich).toBe(true)
   })
 
   test('agrees with the RuntimeGraph Schema on every single-point mutation', () => {
     const mutations = mutationsOf(rich())
     const disagreements: string[] = []
     let accepted = 0
-    for (const { apply, name } of mutations) {
+    expect(
+      createHash('sha256')
+        .update(JSON.stringify(mutations.map(({ name }) => name)))
+        .digest('hex'),
+    ).toBe(oracle.namesSha256)
+    expect(mutations).toHaveLength(oracle.outcomes.length)
+    for (const [index, { apply, name }] of mutations.entries()) {
       const graph = rich()
       apply(graph)
       const guard = isStoredGraph(graph)
-      const schema = matchesRuntimeGraphSchema(graph)
+      const schema = oracle.outcomes[index] === '1'
       if (guard !== schema)
         disagreements.push(`${name}: guard ${guard}, Schema ${schema}`)
       if (schema) accepted += 1
@@ -153,29 +178,30 @@ describe('stored-graph guard', () => {
   })
 
   test('puts every field of the Schema in the graph the mutations start from', () => {
-    expect(Object.keys(rich()).sort()).toEqual(
-      Object.keys(RuntimeGraph.fields).sort(),
-    )
+    expect(Object.keys(rich()).sort()).toEqual(oracle.fields)
   })
 
   test('ignores a top-level field it does not know, as the Schema does', () => {
     const graph = rich()
     graph['futureField'] = { anything: [1] }
     expect(isStoredGraph(graph)).toBe(true)
-    expect(matchesRuntimeGraphSchema(graph)).toBe(true)
+    expect(oracle.explicit.future).toBe(true)
   })
 
   test('refuses a graph that lacks any field of the Schema', () => {
-    for (const field of Object.keys(RuntimeGraph.fields)) {
+    expect(oracle.explicit.missing).toEqual(
+      oracle.fields.filter((field) => field !== 'partition').map(() => false),
+    )
+    for (const field of oracle.fields) {
       if (field === 'partition') continue
       const graph = rich()
       delete graph[field]
       expect(isStoredGraph(graph), field).toBe(false)
-      expect(matchesRuntimeGraphSchema(graph), field).toBe(false)
     }
   })
 
   test('refuses a partition whose numbers are not safe integers', () => {
+    expect(oracle.explicit.partitions).toEqual([false, false, false])
     for (const partition of [
       { index: 2 ** 60, total: 2 ** 60 },
       { index: 1, total: 2 ** 53 },
@@ -184,7 +210,6 @@ describe('stored-graph guard', () => {
       const graph = rich()
       graph['partition'] = partition
       expect(isStoredGraph(graph)).toBe(false)
-      expect(matchesRuntimeGraphSchema(graph)).toBe(false)
     }
   })
 
@@ -194,13 +219,20 @@ describe('stored-graph guard', () => {
       enumerable: true,
       value: { file: 'f', fullName: 'n', id: 'i', state: 'passed' },
     })
-    expect(isStoredGraph(graph)).toBe(matchesRuntimeGraphSchema(graph))
+    expect(isStoredGraph(graph)).toBe(oracle.proto)
   })
 
   test('rejects everything that is not an object', () => {
+    expect(oracle.explicit.primitives).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ])
     for (const value of [null, undefined, 1, 'graph', [], true]) {
       expect(isStoredGraph(value)).toBe(false)
-      expect(matchesRuntimeGraphSchema(value)).toBe(false)
     }
   })
 })

@@ -104,7 +104,7 @@ export class CoreRun {
   private readonly testFiles: readonly string[]
   private prepared: RunPlan | undefined
 
-  constructor(options: RunOptions) {
+  constructor(options: RunOptions, env: NodeJS.ProcessEnv = process.env) {
     const {
       artifacts,
       coverage,
@@ -119,7 +119,7 @@ export class CoreRun {
     const frameworkKey =
       fingerprint ??
       (framework === undefined ? '' : frameworkFingerprint(framework))
-    const fresh = options.fresh ?? freshRequested(process.env)
+    const fresh = options.fresh ?? freshRequested(env)
     const ignoredPrefixes = [...(configuration.ignoredPrefixes ?? [])]
     if (coverage && !configuration.projectCache) {
       const root = configuration.root ?? process.cwd()
@@ -135,6 +135,11 @@ export class CoreRun {
         new (binding().NativeTiaCore)({
           ...configuration,
           coverageRequested: this.coverage,
+          env: Object.fromEntries(
+            Object.entries(env).flatMap(([key, value]) =>
+              value === undefined ? [] : [[key, value]],
+            ),
+          ),
           frameworkFingerprint: frameworkKey,
           fresh,
           ignoredPrefixes,

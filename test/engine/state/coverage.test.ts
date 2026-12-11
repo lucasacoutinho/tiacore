@@ -6,15 +6,16 @@ import type {
   TiaCoverageTemplate,
   TiaRuntimeGraph,
 } from '../../../src/core/runtime.ts'
+import { compactFileCoverage } from '../../../src/native/engine.ts'
 import {
-  cloneGraph,
-  compactFileCoverage,
+  mergeConcurrentGraphs,
+  updateRuntimeGraph,
+} from '../../../src/native/store.ts'
+import {
   coverageMapId,
   coverageTemplate,
-  expandCoverageHits,
-  pruneCoverageMaps,
-  referencedCoverageMaps,
-} from '../../../src/engine/state/coverage.ts'
+} from '../../../src/runners/shared/coverage-templates.ts'
+import { expandCoverageHits } from '../support/coverage.ts'
 import { legacy } from '../../support/legacy.ts'
 import { baseGraph, coverageGraph } from '../support/graphs.ts'
 
@@ -87,16 +88,18 @@ describe('coverage templates', () => {
   test('compact into advanced counters and expand to the exact dense data', () => {
     const file = fileCoverage([3, 0])
     const { hits, template } = compactFileCoverage(file)
-    expect(hits).toEqual({
+    expect(hits.map).toBe(coverageMapId(template))
+    const { map: _map, ...counters } = hits
+    expect(counters).toEqual({
       b: { 0: [3, 0], 1: [0, 0, 3] },
       f: { 0: 3 },
       s: { 0: 3 },
     })
-    expect(hits).toEqual(oracle.compactFileCoverage(file).hits)
+    expect(counters).toEqual(oracle.compactFileCoverage(file).hits)
     const dense = expandCoverageHits(template, 'src/a.ts', hits)
     expect(dense).toEqual({ ...file, path: 'src/a.ts' })
     expect(dense).toEqual(oracle.expandCoverageHits(template, 'src/a.ts', hits))
-    expect(dense.statementMap).toBe(template.statementMap)
+    expect(dense.statementMap).toStrictEqual(template.statementMap)
     const untouched = compactFileCoverage(fileCoverage([0, 0]))
     expect(untouched.hits.b).toEqual({ 1: [0, 0, 3] })
   })
@@ -118,32 +121,47 @@ describe('coverage templates', () => {
 })
 
 describe('coverage map bookkeeping', () => {
-  test('lists referenced maps and prunes the rest in place', () => {
+  test('preserves referenced maps and prunes unreferenced maps on update', () => {
     const graph = coverageGraph(4)
     graph.collectionCoverage['test/a.test.ts'] = {
       'src/b.ts': { b: {}, f: {}, map: 'collection', s: {} },
     }
     graph.coverageMaps.collection = graph.coverageMaps
       .shared as TiaCoverageTemplate
-    expect([...referencedCoverageMaps(graph)].sort()).toEqual([
+    graph.coverageMaps.orphan = graph.coverageMaps.collection
+    const updated = updateRuntimeGraph({
+      root: process.cwd(),
+      presentFiles: Object.keys(graph.edges),
+      previous: graph,
+      header: {
+        baseline: graph.baseline,
+        complete: graph.complete,
+        coverageComplete: graph.coverageComplete,
+        fingerprint: graph.fingerprint,
+        updatedAt: graph.updatedAt,
+      },
+    })
+    expect(Object.keys(updated.coverageMaps).sort()).toEqual([
       'collection',
       'shared',
     ])
-    const table = graph.coverageMaps
-    pruneCoverageMaps(graph)
     expect(Object.keys(graph.coverageMaps).sort()).toEqual([
       'collection',
+      'orphan',
       'shared',
+      'unused',
     ])
-    expect(graph.coverageMaps).toBe(table)
   })
 
-  test('cloning deep-copies the records and shares the immutable maps', () => {
+  test('copying a native graph preserves detached records and maps', () => {
     const graph = coverageGraph(4)
-    const copy = cloneGraph(graph)
-    expect(copy).toEqual(graph)
+    const copy = mergeConcurrentGraphs(graph, graph, graph)
+    if (copy === null) throw new Error('Unchanged graphs did not merge')
+    const { unused: _unused, ...referencedMaps } = graph.coverageMaps
+    expect(copy).toEqual({ ...graph, coverageMaps: referencedMaps })
+    expect(graph.coverageMaps.unused).toBeDefined()
     expect(copy.coverageMaps).not.toBe(graph.coverageMaps)
-    expect(copy.coverageMaps.shared).toBe(graph.coverageMaps.shared)
+    expect(copy.coverageMaps.shared).toStrictEqual(graph.coverageMaps.shared)
     expect(copy.testCoverage).not.toBe(graph.testCoverage)
     expect(copy.testCoverage['case-000000']).not.toBe(
       graph.testCoverage['case-000000'],
@@ -156,6 +174,6 @@ describe('coverage map bookkeeping', () => {
 
   test('an empty graph references nothing', () => {
     const graph: TiaRuntimeGraph = baseGraph()
-    expect(referencedCoverageMaps(graph).size).toBe(0)
+    expect(Object.keys(graph.coverageMaps)).toHaveLength(0)
   })
 })

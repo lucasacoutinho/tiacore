@@ -1,8 +1,11 @@
 import { describe, expect, test } from 'vitest'
 
 import type { TiaRuntimeGraph } from '../../../src/core/runtime.ts'
-import { mergePartitionedGraphs } from '../../../src/engine/state/merge.ts'
-import { baseGraph } from '../support/graphs.ts'
+import { mergePartitionedFragments } from '../../../src/native/store.ts'
+import { baseGraph, TEMPLATE } from '../support/graphs.ts'
+
+const mergePartitionedGraphs = (graphs: TiaRuntimeGraph[]) =>
+  mergePartitionedFragments(graphs)?.graph ?? null
 
 function fragment(index: number, total = 2): TiaRuntimeGraph {
   const id = `case-${index}`
@@ -83,9 +86,9 @@ describe('partial graph merging', () => {
   })
 
   test('accepts a repeated index with an identical graph', () => {
-    expect(
-      mergePartitionedGraphs([fragment(1), fragment(1), fragment(2)]),
-    ).not.toBeNull()
+    const fragments = [fragment(1), fragment(1), fragment(2)]
+    expect(mergePartitionedGraphs(fragments)).not.toBeNull()
+    expect(mergePartitionedFragments(fragments)?.used).toEqual([1, 2])
   })
 
   test('skips indexes outside 1..total as the Lean model does', () => {
@@ -118,7 +121,7 @@ describe('partial graph merging', () => {
     const first = fragment(1)
     const second = fragment(2)
     second.coverageComplete = false
-    first.coverageMaps = { unreferenced: baseGraph().coverageMaps as never }
+    first.coverageMaps = { unreferenced: TEMPLATE }
     const merged = mergePartitionedGraphs([first, second])
     expect(merged?.coverageComplete).toBe(false)
     expect(merged?.complete).toBe(true)

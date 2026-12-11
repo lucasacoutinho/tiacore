@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'vitest'
 
-import { canonicalJson } from '../../src/core/canonical.ts'
-import { isRecord } from '../../src/core/record.ts'
+import { canonicalJsonString as canonicalJson } from '../../src/native/protocol.ts'
+import { isRecord } from '../../src/runners/shared/record.ts'
 import {
   isModuleFailureId,
   moduleFailureId,
   moduleFailureResult,
-} from '../../src/core/runtime.ts'
+} from '../../src/runners/shared/module-failure.ts'
 
 describe('isRecord', () => {
   test('accepts plain objects only', () => {

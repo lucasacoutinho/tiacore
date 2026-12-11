@@ -8,13 +8,12 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 
-import { afterAll, afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test } from 'vitest'
 
 import {
   CHROMIUM_MISSING,
   chromiumInstalled,
   cleanupProjects,
-  disposeGraphReader,
   fixtureProject,
   runNode,
   storedGraph,
@@ -25,7 +24,6 @@ import {
 // test that says how to install it.
 
 afterEach(cleanupProjects)
-afterAll(disposeGraphReader)
 
 const installed = chromiumInstalled()
 test.runIf(!installed)('Playwright runner against Chromium', ({ skip }) => {

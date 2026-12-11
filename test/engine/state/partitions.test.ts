@@ -1,28 +1,23 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import * as Effect from 'effect/Effect'
-import * as FileSystem from 'effect/FileSystem'
-import * as Layer from 'effect/Layer'
-import type { PlatformError } from 'effect/PlatformError'
-import type * as Scope from 'effect/Scope'
-import * as NodeServices from '@effect/platform-node/NodeServices'
-import { describe, expect, layer, test } from '@effect/vitest'
+import { afterEach, describe, expect, test } from 'vitest'
 
 import type {
   Baseline,
   TiaRuntimeGraph,
   TiaRuntimeGraphPartition,
 } from '../../../src/core/runtime.ts'
-import { GraphStore } from '../../../src/engine/ports.ts'
-import { GraphStoreMemory } from '../../../src/engine/state/memory-store.ts'
 import {
   aggregateLocalPartitions,
   partitionCacheDir,
   partitionGroup,
-} from '../../../src/engine/state/partitions.ts'
+  commitRuntimeGraph,
+  readRuntimeGraph,
+} from '../../../src/native/store.ts'
 import { legacy } from '../../support/legacy.ts'
 import { baseGraph } from '../support/graphs.ts'
-import { EngineLive, tempDirectory } from '../support/layers.ts'
 
 const oracle = await legacy<{
   partitionCacheDir: (
@@ -55,16 +50,21 @@ function fragment(partition: TiaRuntimeGraphPartition): TiaRuntimeGraph {
   })
 }
 
-const save = (cacheDir: string, graph: TiaRuntimeGraph) =>
-  Effect.flatMap(GraphStore, (store) =>
-    store.commit(cacheDir, { expected: null, expectedDigest: null, graph }),
-  )
+const directories: string[] = []
+const tempDirectory = () => {
+  const directory = mkdtempSync(join(tmpdir(), 'tia-parts-'))
+  directories.push(directory)
+  return directory
+}
+afterEach(() => {
+  for (const directory of directories.splice(0)) {
+    rmSync(directory, { force: true, recursive: true })
+  }
+})
 
-const readMain = (cacheDir: string) =>
-  Effect.map(
-    Effect.flatMap(GraphStore, (store) => store.read(cacheDir)),
-    (stored) => stored.graph,
-  )
+const save = (cacheDir: string, graph: TiaRuntimeGraph) =>
+  commitRuntimeGraph(cacheDir, { expected: null, expectedDigest: null, graph })
+const readMain = (cacheDir: string) => readRuntimeGraph(cacheDir).graph
 
 describe('partition naming', () => {
   test('matches 1.x group and directory names', () => {
@@ -107,115 +107,65 @@ describe('partition naming', () => {
   })
 })
 
-function aggregation(
-  name: string,
-  provide: Layer.Layer<GraphStore | FileSystem.FileSystem>,
-  directory: () => Effect.Effect<
-    string,
-    PlatformError,
-    FileSystem.FileSystem | Scope.Scope
-  >,
-) {
-  layer(provide, { excludeTestServices: true })(name, (it) => {
-    it.effect(
-      'leaves no promoted graph for a missing shard and promotes on retry',
-      () =>
-        Effect.gen(function* () {
-          const cacheDir = yield* directory()
-          const partition: TiaRuntimeGraphPartition = {
-            group: 'retryable-run',
-            index: 1,
-            total: 2,
-          }
-          yield* save(
-            partitionCacheDir(cacheDir, partition),
-            fragment(partition),
-          )
-          const second = { ...partition, index: 2 }
+describe('local partition aggregation, live store', () => {
+  test('leaves no promoted graph for a missing shard and promotes on retry', () => {
+    const cacheDir = tempDirectory()
+    const partition: TiaRuntimeGraphPartition = {
+      group: 'retryable-run',
+      index: 1,
+      total: 2,
+    }
+    save(partitionCacheDir(cacheDir, partition), fragment(partition))
+    const second = { ...partition, index: 2 }
 
-          expect(
-            yield* aggregateLocalPartitions(cacheDir, partition),
-          ).toBeNull()
-          expect(yield* readMain(cacheDir)).toBeNull()
-
-          yield* save(partitionCacheDir(cacheDir, second), fragment(second))
-          const promoted = yield* aggregateLocalPartitions(cacheDir, partition)
-          expect(promoted).toMatchObject({
-            complete: true,
-            coverageComplete: true,
-            coverageMaps: {},
-          })
-          expect(
-            Object.keys((yield* readMain(cacheDir))?.results ?? {}),
-          ).toEqual(['case-1', 'case-2'])
-        }),
-    )
-
-    it.effect('never combines shards of another group or total', () =>
-      Effect.gen(function* () {
-        const cacheDir = yield* directory()
-        const one: TiaRuntimeGraphPartition = {
-          group: 'one',
-          index: 1,
-          total: 2,
-        }
-        const other: TiaRuntimeGraphPartition = {
-          group: 'two',
-          index: 2,
-          total: 2,
-        }
-        yield* save(partitionCacheDir(cacheDir, one), fragment(one))
-        yield* save(
-          partitionCacheDir(cacheDir, { ...one, index: 2 }),
-          fragment(other),
-        )
-        expect(yield* aggregateLocalPartitions(cacheDir, one)).toBeNull()
-        expect(yield* readMain(cacheDir)).toBeNull()
-      }),
-    )
+    expect(aggregateLocalPartitions(cacheDir, partition)).toBeNull()
+    expect(readMain(cacheDir)).toBeNull()
+    save(partitionCacheDir(cacheDir, second), fragment(second))
+    expect(aggregateLocalPartitions(cacheDir, partition)).toMatchObject({
+      complete: true,
+      coverageComplete: true,
+      coverageMaps: {},
+    })
+    expect(Object.keys(readMain(cacheDir)?.results ?? {})).toEqual([
+      'case-1',
+      'case-2',
+    ])
   })
-}
 
-aggregation('local partition aggregation, live store', EngineLive, () =>
-  tempDirectory('tia-parts-'),
-)
-aggregation(
-  'local partition aggregation, memory store',
-  Layer.mergeAll(GraphStoreMemory, NodeServices.layer),
-  () => Effect.succeed(join('/memory', String(Math.random()))),
-)
+  test('never combines shards of another group or total', () => {
+    const cacheDir = tempDirectory()
+    const one: TiaRuntimeGraphPartition = { group: 'one', index: 1, total: 2 }
+    const other: TiaRuntimeGraphPartition = { group: 'two', index: 2, total: 2 }
+    save(partitionCacheDir(cacheDir, one), fragment(one))
+    save(partitionCacheDir(cacheDir, { ...one, index: 2 }), fragment(other))
+    expect(aggregateLocalPartitions(cacheDir, one)).toBeNull()
+    expect(readMain(cacheDir)).toBeNull()
+  })
 
-layer(EngineLive, { excludeTestServices: true })('truncated shard', (it) => {
-  it.effect(
-    'leaves no promoted graph for a truncated shard and succeeds on retry',
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const cacheDir = yield* tempDirectory('tia-parts-')
-        const partition: TiaRuntimeGraphPartition = {
-          group: 'retryable-run',
-          index: 1,
-          total: 2,
-        }
-        yield* save(partitionCacheDir(cacheDir, partition), fragment(partition))
-        const second = { ...partition, index: 2 }
-        const directory = partitionCacheDir(cacheDir, second)
-        yield* fs.makeDirectory(directory, { recursive: true })
-        yield* fs.writeFileString(join(directory, 'state.json'), '{"schema":3')
-        expect(yield* aggregateLocalPartitions(cacheDir, partition)).toBeNull()
-        expect(yield* readMain(cacheDir)).toBeNull()
-
-        yield* fs.remove(directory, { force: true, recursive: true })
-        yield* save(partitionCacheDir(cacheDir, second), fragment(second))
-        const promoted = yield* aggregateLocalPartitions(cacheDir, partition)
-        expect(promoted).toMatchObject({
-          complete: true,
-          coverageComplete: true,
-          coverageMaps: {},
-        })
-        expect(Object.keys((yield* readMain(cacheDir))?.results ?? {})).toEqual(
-          ['case-1', 'case-2'],
-        )
-      }),
-  )
+  test('leaves no promoted graph for a truncated shard and succeeds on retry', () => {
+    const cacheDir = tempDirectory()
+    const partition: TiaRuntimeGraphPartition = {
+      group: 'retryable-run',
+      index: 1,
+      total: 2,
+    }
+    save(partitionCacheDir(cacheDir, partition), fragment(partition))
+    const second = { ...partition, index: 2 }
+    const directory = partitionCacheDir(cacheDir, second)
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, 'state.json'), '{"schema":3')
+    expect(aggregateLocalPartitions(cacheDir, partition)).toBeNull()
+    expect(readMain(cacheDir)).toBeNull()
+    rmSync(directory, { force: true, recursive: true })
+    save(directory, fragment(second))
+    expect(aggregateLocalPartitions(cacheDir, partition)).toMatchObject({
+      complete: true,
+      coverageComplete: true,
+      coverageMaps: {},
+    })
+    expect(Object.keys(readMain(cacheDir)?.results ?? {})).toEqual([
+      'case-1',
+      'case-2',
+    ])
+  })
 })

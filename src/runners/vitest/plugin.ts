@@ -19,6 +19,7 @@ import type { TestProject, Vitest } from 'vitest/node'
 
 import { VERSION } from '../../core/version.ts'
 import { DEFAULT_EXCLUDE } from '../../core/defaults.ts'
+import { RunTelemetry } from '../../native/observe.ts'
 import { CoreRun } from '../../native/core.ts'
 import { frameworkFingerprint } from '../../native/framework.ts'
 import { globMatcher, repositoryTop } from '../../native/engine.ts'
@@ -332,7 +333,17 @@ async function planInstance(
     runner: 'vitest',
     verificationRunner: `vitest:${projectRelative(current.root, current.options.cacheDir) ?? current.options.cacheDir}`,
   })
-  await current.run.prepare(false)
+  const telemetry = RunTelemetry.configured()
+  if (telemetry !== undefined) current.telemetry = telemetry
+  const span = telemetry?.span('tia.prepare')
+  try {
+    await current.run.prepare(false)
+    span?.('success')
+  } catch (error) {
+    span?.('failure', error)
+    telemetry?.finish('failure')
+    throw error
+  }
   current.partition = current.run.partition
   current.active = true
   vitest.config.reporters.push(new TiaReporter(current))

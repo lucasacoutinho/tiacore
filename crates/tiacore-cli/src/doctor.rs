@@ -134,3 +134,25 @@ fn render(report: &DoctorReport) -> String {
     let _ = writeln!(text, "\n{end}");
     text
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{render, Check, DoctorReport, Status};
+
+    #[test]
+    fn renders_failed_checks_visibly() {
+        let report = DoctorReport {
+            checks: vec![
+                Check::new("node", "Node.js", Status::Fail, "unsupported"),
+                Check::new("git", "git", Status::Ok, "git version 2"),
+            ],
+            ok: false,
+            perf: None,
+            tiacore: "test",
+        };
+        let text = render(&report);
+        assert!(text.contains("FAIL  Node.js"));
+        assert!(text.contains("ok    git"));
+        assert!(text.contains("Problems found."));
+    }
+}

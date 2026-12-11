@@ -166,3 +166,34 @@ pub fn write_protocol_verification_snapshot(
     };
     persist_snapshot(target, input.runner, &input.graph.fingerprint, &snapshot).map(Some)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::ser::SerializeSeq;
+
+    struct BrokenSnapshot;
+
+    impl Serialize for BrokenSnapshot {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut fields = serializer.serialize_seq(None)?;
+            fields.serialize_element(&"incomplete".repeat(8192))?;
+            Err(serde::ser::Error::custom("serialization stopped"))
+        }
+    }
+
+    #[test]
+    fn mid_write_serialization_failure_preserves_the_snapshot_and_removes_the_temp_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = VerificationTarget {
+            directory: directory.path().to_owned(),
+            phase: TiaVerificationPhase::Selective,
+        };
+        let path = persist_snapshot(&target, "vitest", "project", &"original").unwrap();
+        let before = fs::read(&path).unwrap();
+        let error = persist_snapshot(&target, "vitest", "project", &BrokenSnapshot).unwrap_err();
+        assert!(error.to_string().contains("serialization stopped"));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+}

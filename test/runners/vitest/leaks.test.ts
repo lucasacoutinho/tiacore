@@ -6,14 +6,13 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
 import { VERSION } from '../../../src/core/version.ts'
-import { instrumentationHash } from '../../../src/engine/coverage/templates.ts'
+import { instrumentationHash } from '../../../src/runners/shared/coverage-templates.ts'
 import { tia } from '../../../src/runners/vitest/plugin.ts'
 import {
   TIA_META_KEY,
   TIA_TEST_META_KEY,
 } from '../../../src/runners/vitest/protocol.ts'
 import type { TiaRuntime } from '../../../src/runners/vitest/state.ts'
-import { disposeHost } from '../../../src/host/runtime.ts'
 import { assertNoLeak } from '../../support/leak.ts'
 
 // The Vitest plugin gives every Vitest instance its own runtime and reporter and
@@ -68,7 +67,6 @@ beforeAll(() => {
 })
 
 afterAll(async () => {
-  await disposeHost()
   rmSync(root, { force: true, recursive: true })
 })
 

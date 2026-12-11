@@ -286,3 +286,36 @@ fn observability(config: &ObservabilityConfig, headers: Option<&str>) -> Check {
     };
     Check::new("observability", "Observability", Info, detail)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::runtime_checks;
+    use serde_json::json;
+
+    #[test]
+    fn runtime_checks_cover_node_versions_and_bun_ordering() {
+        for (version, expected) in [
+            ("v22.12.0", "ok"),
+            ("v22.11.0", "fail"),
+            ("v20.0.0", "fail"),
+        ] {
+            let rows = serde_json::to_value(runtime_checks(version, None)).unwrap();
+            assert_eq!(rows[0]["status"], expected);
+            assert_eq!(rows[0]["title"], "Node.js");
+        }
+        let rows = serde_json::to_value(runtime_checks("v20.0.0", Some("1.4.4"))).unwrap();
+        assert_eq!(rows[0]["id"], "bun");
+        assert!(rows[0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("1.4.4 (Node.js compatibility v20.0.0)"));
+        assert_eq!(rows[1]["id"], "node");
+        assert_eq!(rows[1]["title"], "Node.js compatibility");
+        assert_eq!(rows[1]["status"], "fail");
+        assert_eq!(
+            serde_json::to_value(runtime_checks("v22.12.0", Some(""))).unwrap(),
+            serde_json::to_value(runtime_checks("v22.12.0", None)).unwrap()
+        );
+        assert_ne!(rows, json!([]));
+    }
+}

@@ -61,6 +61,18 @@ pub fn prune_artifact_directory_at(
     written: &[u8],
     now: i64,
 ) -> io::Result<()> {
+    prune_with_remove(directory, policy, written, now, |path| {
+        fs::remove_file(path)
+    })
+}
+
+fn prune_with_remove(
+    directory: &Path,
+    policy: RetentionPolicy,
+    written: &[u8],
+    now: i64,
+    mut remove: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let manifest_path = directory.join(MANIFEST_KEY);
     let mut archives = Vec::new();
     for entry in fs::read_dir(directory)?.flatten() {
@@ -117,8 +129,47 @@ pub fn prune_artifact_directory_at(
             && info.is_file()
             && modified_ms(&info) == Some(archive.modified_ms)
         {
-            let _ = fs::remove_file(path);
+            let _ = remove(&path);
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn failed_removal_does_not_prevent_pruning_other_archives() {
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<_> = (1..=3).map(|n| format!("tiacore-{n:024x}.zip")).collect();
+        for (index, name) in names.iter().enumerate() {
+            let file = fs::File::create(dir.path().join(name)).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs((index as u64 + 1) * 3600))
+                .unwrap();
+        }
+        let manifest = br#"{"version":1,"artifacts":[]}"#;
+        fs::write(dir.path().join(MANIFEST_KEY), manifest).unwrap();
+        prune_with_remove(
+            dir.path(),
+            RetentionPolicy {
+                keep: 1,
+                max_age_ms: None,
+            },
+            manifest,
+            now_ms(),
+            |path| {
+                if path.ends_with(&names[1]) {
+                    Err(io::Error::other("injected removal failure"))
+                } else {
+                    fs::remove_file(path)
+                }
+            },
+        )
+        .unwrap();
+        assert!(dir.path().join(&names[0]).exists());
+        assert!(dir.path().join(&names[1]).exists());
+        assert!(!dir.path().join(&names[2]).exists());
+    }
 }

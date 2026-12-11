@@ -7,7 +7,8 @@ use std::{
 
 use crate::{
     artifacts::{SourcesInput, TrustInput},
-    blocking, decode, encode, encode_js, encode_optional_js, invalid, json_to_js, native_error,
+    blocking, call_json, decode, encode, encode_js, encode_optional_js, invalid, json_to_js,
+    json_to_js_sorted, native_error,
     store::ObservationsInput,
     JsonCallback,
 };
@@ -31,14 +32,14 @@ use tiacore_engine::{
         ViewOptions,
     },
     explain::format_run_plan_details,
-    glob::GlobMatcher,
+    glob::{GlobMatcher, GlobOptions},
     host_path::resolve_path,
     lifecycle::{skipped_commit_message, CommitOutcome, RunStamp},
     plan::{
         protocol::{self, ExecutionPolicy, ImpactPlanInput, UnknownChange},
         runtime::{self, RuntimePlanInput, RuntimePlanOptions},
     },
-    scheduling::{normalized_concurrency, SuiteScheduler},
+    scheduling::{execute_suites as run_suites, normalized_concurrency, SuiteScheduler},
     TiaCore, TiaCoreOptions, TiaObservation,
 };
 use tiacore_wire::{
@@ -118,6 +119,16 @@ struct ProjectInput {
     extra_files: Vec<String>,
     #[serde(alias = "runtime")]
     environment: Option<EnvironmentInput>,
+}
+
+#[napi]
+pub fn hash_file(path: String) -> String {
+    fingerprint::hash_file(path)
+}
+
+#[napi]
+pub fn fingerprint_runtime(bun_version: Option<String>) -> String {
+    fingerprint::fingerprint_runtime(bun_version.as_deref())
 }
 
 #[napi]
@@ -251,21 +262,23 @@ struct PlanProtocolInput {
 }
 
 #[napi]
-pub fn plan_protocol(env: &Env, input: Value) -> Result<Unknown<'_>> {
-    let input: PlanProtocolInput = decode(input, "protocol plan input")?;
+pub fn plan_protocol(env: &Env, input: String) -> Result<Unknown<'_>> {
+    encode_js(env, plan_protocol_input(&input)?)
+}
+
+fn plan_protocol_input(input: &str) -> Result<TiaImpactPlan> {
+    let input: PlanProtocolInput = serde_json::from_str(input)
+        .map_err(|error| invalid(format!("protocol plan input: {error}")))?;
     let (ProtocolChanges::ChangeSet { files } | ProtocolChanges::Files(files)) = input.changes;
-    encode_js(
-        env,
-        protocol::create_impact_plan(ImpactPlanInput {
-            catalog: &input.catalog,
-            changes: &files,
-            current_environment_fingerprint: &input.current_environment_fingerprint,
-            current_fingerprint: &input.current_fingerprint,
-            graph: input.graph.as_ref(),
-            policy: &input.policy,
-        })
-        .map_err(native_error)?,
-    )
+    protocol::create_impact_plan(ImpactPlanInput {
+        catalog: &input.catalog,
+        changes: &files,
+        current_environment_fingerprint: &input.current_environment_fingerprint,
+        current_fingerprint: &input.current_fingerprint,
+        graph: input.graph.as_ref(),
+        policy: &input.policy,
+    })
+    .map_err(native_error)
 }
 
 #[napi]
@@ -305,8 +318,14 @@ pub struct NativeGlobMatcher(GlobMatcher);
 #[napi]
 impl NativeGlobMatcher {
     #[napi(constructor)]
-    pub fn new(patterns: Vec<String>) -> Self {
-        Self(GlobMatcher::new(&patterns))
+    pub fn new(patterns: Vec<String>, contains: Option<bool>) -> Self {
+        Self(GlobMatcher::with_options(
+            &patterns,
+            GlobOptions {
+                dot: true,
+                contains: contains.unwrap_or(false),
+            },
+        ))
     }
 
     #[napi]
@@ -336,6 +355,27 @@ pub fn schedule_suites(input: Value) -> Result<Value> {
         }
     }
     encode(batches)
+}
+
+#[napi]
+pub async fn execute_suites(input: Value, run: JsonCallback) -> Result<Value> {
+    blocking(move || {
+        let input: ScheduleInput = decode(input, "suite execution input")?;
+        let concurrency = input
+            .max_concurrency
+            .filter(|count| count.is_finite() && count.fract() == 0.0 && *count > 0.0)
+            .ok_or_else(|| invalid("TIA adapter maxConcurrency must be a positive integer"))?;
+        let executions = run_suites(&input.suites, concurrency as usize, |suite| {
+            let value = call_json(&run, json!(suite.id))?;
+            serde_json::from_value(value)
+                .map_err(|error| tiacore_wire::TiaError::Invalid(error.to_string()))
+        })
+        .map_err(native_error)?;
+        Ok(Value::Array(executions.into_iter().map(|execution| {
+            json!({ "suiteId": execution.suite_id, "status": execution.status })
+        }).collect()))
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -436,32 +476,102 @@ pub fn discover_framework_edges(input: Value) -> Result<Value> {
     Ok(json!({ "complete": result.complete, "files": result.files }))
 }
 
+#[napi]
+pub struct NativeFrameworkEdges {
+    adapters: Vec<Box<dyn edges::FrameworkEdgeAdapter>>,
+}
+
+#[napi]
+impl NativeFrameworkEdges {
+    #[napi(constructor)]
+    pub fn new(options: Value) -> Result<Self> {
+        Ok(Self {
+            adapters: framework_adapters(decode(options, "framework options")?),
+        })
+    }
+
+    #[napi]
+    pub fn resolve(&self, input: Value) -> Result<Value> {
+        let input: EdgesInput = decode(input, "framework edge context")?;
+        let context = FrameworkEdgeContext {
+            files: &input.files,
+            root: &input.root,
+            test_file: &input.test_file,
+        };
+        let result = edges::resolve_framework_edges(&self.adapters, &context);
+        Ok(json!({ "complete": result.complete, "files": result.files }))
+    }
+
+    #[napi]
+    pub fn resolve_adapter(&self, name: String, input: Value) -> Result<Vec<String>> {
+        let input: EdgesInput = decode(input, "framework edge context")?;
+        let adapter = self
+            .adapters
+            .iter()
+            .find(|adapter| adapter.name() == name)
+            .ok_or_else(|| invalid("framework adapter is not configured"))?;
+        adapter
+            .resolve(&FrameworkEdgeContext {
+                files: &input.files,
+                root: &input.root,
+                test_file: &input.test_file,
+            })
+            .map_err(|error| napi::Error::from_reason(error.to_string()))
+    }
+}
+
+#[napi]
+pub fn tables_from_sql(source: String) -> Vec<String> {
+    edges::database::tables_from_sql(&source)
+}
+
+#[napi]
+pub fn matching_framework_files(root: String, patterns: Vec<String>) -> Result<Vec<String>> {
+    edges::files::matching_files(root, &patterns)
+        .map_err(|error| napi::Error::from_reason(error.to_string()))
+}
+
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum CoverageInput {
-    Graph {
-        root: String,
-        graph: Box<TiaRuntimeGraph>,
-    },
-    Records {
-        root: String,
-        #[serde(rename = "coverageMaps", alias = "templates")]
-        coverage_maps: BTreeMap<String, CoverageTemplate>,
-        records: Vec<CoverageRecord>,
-    },
+struct CoverageGraphInput {
+    root: String,
+    graph: Box<TiaRuntimeGraph>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CoverageRecordsInput {
+    root: String,
+    #[serde(alias = "templates")]
+    coverage_maps: BTreeMap<String, CoverageTemplate>,
+    records: Vec<CoverageRecord>,
+}
+
+fn merged_coverage(input: Value) -> Result<CoverageMap> {
+    if input.get("graph").is_some() {
+        let input: CoverageGraphInput = decode(input, "coverage merge input")?;
+        Ok(merge::merged_graph_coverage(&input.graph, &input.root))
+    } else {
+        let input: CoverageRecordsInput = decode(input, "coverage merge input")?;
+        Ok(merge::merge_coverage_records(
+            &input.root,
+            &input.coverage_maps,
+            &input.records,
+        ))
+    }
+}
+
+#[napi]
+pub fn compact_file_coverage(file: Value) -> Result<Value> {
+    let file: CoverageTemplate = decode(file, "file coverage")?;
+    let (template, hits) = tiacore_engine::coverage::templates::compact_file_coverage(&file);
+    Ok(json!({ "hits": hits, "template": template }))
 }
 
 #[napi]
 pub fn merge_coverage(env: &Env, input: Value) -> Result<Unknown<'_>> {
-    let coverage = match decode(input, "coverage merge input")? {
-        CoverageInput::Graph { root, graph } => merge::merged_graph_coverage(&graph, &root),
-        CoverageInput::Records {
-            root,
-            coverage_maps,
-            records,
-        } => merge::merge_coverage_records(&root, &coverage_maps, &records),
-    };
-    encode_js(env, coverage)
+    let coverage = merged_coverage(input)?;
+    // Preserve Istanbul's key order in nested instrumentation metadata.
+    json_to_js_sorted(env, encode(coverage)?, 2)
 }
 
 #[derive(Deserialize)]
@@ -561,6 +671,7 @@ struct NativeCoreOptions {
     coverage_requested: bool,
     #[serde(default)]
     exclude: Vec<String>,
+    env: Option<BTreeMap<String, String>>,
     #[serde(default)]
     extra_files: Vec<String>,
     files: Vec<String>,
@@ -623,31 +734,34 @@ impl NativeTiaCore {
     #[napi(constructor)]
     pub fn new(options: Value) -> Result<Self> {
         let options: NativeCoreOptions = decode(options, "TiaCore options")?;
-        let core = TiaCore::new(TiaCoreOptions {
-            artifacts: options
-                .artifacts
-                .map(SourcesInput::into_providers)
-                .unwrap_or_default(),
-            artifact_trust: options.artifact_trust.map(Into::into),
-            cache_dir: options.cache_dir,
-            coverage_requested: options.coverage_requested,
-            exclude: options.exclude,
-            extra_files: options.extra_files,
-            files: options.files,
-            fingerprint: options.fingerprint,
-            framework_fingerprint: options.framework_fingerprint,
-            fresh: options.fresh,
-            ignore_changes: options.ignore_changes,
-            include: options.include,
-            log: options.log,
-            on_unknown_change: options.on_unknown_change,
-            partition: options.partition,
-            replay_adapters: Vec::new(),
-            root: options.root,
-            runner: options.runner,
-            runtime: options.runtime.map(Into::into),
-            test_files: options.test_files,
-        })
+        let core = TiaCore::with_environment(
+            TiaCoreOptions {
+                artifacts: options
+                    .artifacts
+                    .map(SourcesInput::into_providers)
+                    .unwrap_or_default(),
+                artifact_trust: options.artifact_trust.map(Into::into),
+                cache_dir: options.cache_dir,
+                coverage_requested: options.coverage_requested,
+                exclude: options.exclude,
+                extra_files: options.extra_files,
+                files: options.files,
+                fingerprint: options.fingerprint,
+                framework_fingerprint: options.framework_fingerprint,
+                fresh: options.fresh,
+                ignore_changes: options.ignore_changes,
+                include: options.include,
+                log: options.log,
+                on_unknown_change: options.on_unknown_change,
+                partition: options.partition,
+                replay_adapters: Vec::new(),
+                root: options.root,
+                runner: options.runner,
+                runtime: options.runtime.map(Into::into),
+                test_files: options.test_files,
+            },
+            options.env.unwrap_or_else(|| std::env::vars().collect()),
+        )
         .map_err(native_error)?;
         let core = if options.project_cache {
             core.with_project_cache(options.ignored_prefixes, options.verification_runner)
@@ -789,4 +903,71 @@ pub fn missing_selection_message(missing: Vec<String>) -> String {
     skipped_commit_message(
         &tiacore_engine::lifecycle::CommitSkipped::SelectionUnobserved { missing },
     )
+}
+
+#[cfg(test)]
+mod protocol_binding_tests {
+    use super::{json, plan_protocol_input};
+
+    #[test]
+    fn json_plan_keeps_wire_validation_and_special_suite_ids() {
+        let suite = json!({
+            "adapter": "node", "file": "test/á.ts", "id": "__proto__", "project": "node"
+        });
+        let mut input = json!({
+            "catalog": [suite],
+            "changes": {"files": ["src/á.ts"]},
+            "currentEnvironmentFingerprint": "environment",
+            "currentFingerprint": "project",
+            "graph": {
+                "complete": true,
+                "environmentFingerprint": "environment",
+                "fingerprint": "project",
+                "observations": [{
+                    "confidence": "observed", "kind": "executed",
+                    "source": "./src/á.ts", "suiteId": "__proto__"
+                }],
+                "protocolVersion": 1,
+                "suites": [suite]
+            }
+        });
+        let plan = plan_protocol_input(&input.to_string()).unwrap();
+        assert_eq!(plan.selected, ["__proto__"]);
+        assert_eq!(
+            plan.reasons["__proto__"],
+            ["observed dependency changed: src/á.ts"]
+        );
+
+        input["graph"]["observations"][0]["suiteId"] = json!("missing");
+        let plan = plan_protocol_input(&input.to_string()).unwrap();
+        assert_eq!(
+            plan.reason,
+            "invalid impact graph: TIA impact graph observation references unknown suite missing"
+        );
+    }
+}
+
+#[cfg(test)]
+mod coverage_binding_tests {
+    use super::merged_coverage;
+    use serde_json::json;
+
+    #[test]
+    fn merges_graph_and_records_with_opaque_instrumentation_maps() {
+        let template = json!({
+            "b": {}, "branchMap": {}, "f": {}, "fnMap": {},
+            "s": {"0": 0},
+            "statementMap": {"0": {"start": {"line": 1, "column": 0}, "end": {"line": 1, "column": 1}}}
+        });
+        let record = json!({"src/a.ts": {"b": {}, "f": {}, "s": {"0": 3}, "map": "m"}});
+        let records =
+            json!({"root": "/project", "coverageMaps": {"m": template}, "records": [record]});
+        let result = merged_coverage(records.clone()).unwrap();
+        assert_eq!(result["/project/src/a.ts"].data.s["0"], 3);
+        let mut graph = crate::store::empty_runtime_graph().unwrap();
+        graph["coverageMaps"] = records["coverageMaps"].clone();
+        graph["testCoverage"] = json!({"case": record});
+        let graph_result = merged_coverage(json!({"root": "/project", "graph": graph})).unwrap();
+        assert_eq!(graph_result["/project/src/a.ts"].data.s["0"], 3);
+    }
 }

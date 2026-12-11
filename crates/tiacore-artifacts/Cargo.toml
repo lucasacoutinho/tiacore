@@ -21,7 +21,10 @@ tempfile = "3"
 tiacore-core = { path = "../tiacore-core" }
 tiacore-scalar = { path = "../tiacore-scalar" }
 tiacore-wire = { path = "../tiacore-wire" }
-ureq = { version = "3.5", default-features = false, features = ["rustls", "gzip"] }
+ureq = { version = "3.5", default-features = false, features = [
+  "rustls",
+  "gzip",
+] }
 url = "2"
 zip = { version = "8.6", default-features = false, features = ["deflate"] }
 

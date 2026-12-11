@@ -11,8 +11,15 @@ description = "Native Node.js bindings for tiacore"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
-napi = { version = "3", default-features = false, features = ["napi9", "serde-json", "async"] }
+chrono = { version = "0.4", default-features = false, features = [
+  "std",
+  "serde",
+] }
+napi = { version = "3", default-features = false, features = [
+  "napi9",
+  "serde-json",
+  "async",
+] }
 napi-derive = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

@@ -63,7 +63,9 @@ const step = fc.record({
 const modules = (): Record<number, unknown> =>
   (globals['__probe_modules__'] as Record<number, unknown> | undefined) ?? {}
 
-function run(actions: readonly fc.ArbitraryValue<typeof action>[]): void {
+function run(
+  actions: readonly ReturnType<typeof action.generate>['value'][],
+): void {
   for (const item of actions) {
     if (globals[VARIABLE] === undefined || !(item.module in modules())) {
       load(item.module)

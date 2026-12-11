@@ -1,25 +1,20 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { describe, expect, test } from 'vitest'
 
 import {
-  isCoverageFamily,
   RECORD_FAMILIES,
   type RecordFamily,
   type TiaRuntimeGraph,
 } from '../../../src/core/runtime.ts'
 import {
-  mergeFamilies,
-  mergePartitionedGraphs,
-} from '../../../src/engine/state/merge.ts'
-import { mergeConcurrentGraphs } from '../../../src/engine/state/reconcile.ts'
-import {
-  SEGMENT_DOMAINS,
-  serializeGraph,
-} from '../../../src/engine/state/segments.ts'
-import { baseGraph } from '../support/graphs.ts'
-
-// A graph field is either a header field or a record family. The families
-// drive the segment domains and both merges, so a new family needs no edit
-// there. These tests walk RECORD_FAMILIES instead of naming each family.
+  commitRuntimeGraph,
+  mergeConcurrentGraphs,
+  mergePartitionedFragments,
+} from '../../../src/native/store.ts'
+import { baseGraph, TEMPLATE } from '../support/graphs.ts'
 
 const HEADER = [
   'baseline',
@@ -30,114 +25,138 @@ const HEADER = [
   'schema',
   'updatedAt',
 ]
-
 const KEYED = RECORD_FAMILIES.filter((family) => family !== 'coverageMaps')
+const DOMAINS = [...RECORD_FAMILIES, 'workingTree']
 
-/** A value that is valid for any keyed family, distinguished by `tag`. */
-function sample(family: RecordFamily, tag: string): unknown {
-  return isCoverageFamily(family)
-    ? { 'src/a.ts': { b: {}, f: {}, map: tag, s: {} } }
-    : [tag]
+function sample(family: RecordFamily, tag: 'a' | 'b'): unknown {
+  switch (family) {
+    case 'collectionCoverage':
+    case 'testCoverage':
+      return { 'src/a.ts': { b: {}, f: {}, map: tag, s: {} } }
+    case 'collectionFiles':
+    case 'edges':
+      return [`src/${tag}.ts`]
+    case 'results':
+      return {
+        file: `test/${tag}.ts`,
+        fullName: tag,
+        id: tag,
+        state: tag === 'a' ? 'passed' : 'failed',
+      }
+    case 'testEdges':
+      return { file: `test/${tag}.ts`, files: [`src/${tag}.ts`] }
+    case 'coverageMaps':
+      return TEMPLATE
+  }
 }
 
 function withEntry(
-  graph: TiaRuntimeGraph,
+  input: TiaRuntimeGraph,
   family: RecordFamily,
   key: string,
-  value: unknown,
+  tag: 'a' | 'b',
 ): TiaRuntimeGraph {
-  const copy = structuredClone(graph)
-  Object.assign(copy[family], { [key]: value })
+  const copy = structuredClone(input)
+  Object.assign(copy[family], { [key]: sample(family, tag) })
   return copy
 }
 
+function graph(): TiaRuntimeGraph {
+  return baseGraph({ coverageMaps: { a: TEMPLATE, b: TEMPLATE } })
+}
+
 function fragment(index: number): TiaRuntimeGraph {
-  return baseGraph({
-    complete: false,
-    partition: { index, total: 2 },
-  })
+  return { ...graph(), complete: false, partition: { index, total: 2 } }
 }
 
 describe('record families', () => {
   test('are every graph field that is not a header field', () => {
-    const graph = baseGraph({ partition: { index: 1, total: 2 } })
     expect([...RECORD_FAMILIES].sort()).toEqual(
-      Object.keys(graph)
+      Object.keys(fragment(1))
         .filter((key) => !HEADER.includes(key))
         .sort(),
     )
   })
 
-  test('are the segment domains, in order, plus the working tree', () => {
-    expect([...SEGMENT_DOMAINS]).toEqual([...RECORD_FAMILIES, 'workingTree'])
-  })
-
-  test('keep the manifest to the header fields', () => {
-    const generator = serializeGraph(
-      baseGraph({ partition: { index: 1, total: 2 } }),
-    )
-    let step = generator.next()
-    while (step.done !== true) step = generator.next()
-    expect(Object.keys(step.value.metadata)).toEqual(HEADER)
-    expect(Object.keys(step.value.segments)).toEqual([...SEGMENT_DOMAINS])
+  test('are the segment domains, in order, plus the working tree, with header-only metadata', () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), 'tia-families-'))
+    try {
+      const committed = commitRuntimeGraph(cacheDir, {
+        expected: null,
+        expectedDigest: null,
+        graph: fragment(1),
+      })
+      expect(committed.status).toBe('committed')
+      const manifest = JSON.parse(
+        readFileSync(join(cacheDir, 'state.json'), 'utf8'),
+      ) as { version: number; metadata: object; segments: object }
+      expect(manifest.version).toBe(4)
+      expect(Object.keys(manifest.metadata)).toEqual(HEADER)
+      expect(Object.keys(manifest.segments)).toEqual(DOMAINS)
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true })
+    }
   })
 
   describe.each(KEYED)('%s', (family) => {
     test('merges partitions that add different keys', () => {
-      const merged = mergePartitionedGraphs([
-        withEntry(fragment(1), family, 'one', sample(family, 'a')),
-        withEntry(fragment(2), family, 'two', sample(family, 'b')),
+      const merged = mergePartitionedFragments([
+        withEntry(fragment(1), family, 'one', 'a'),
+        withEntry(fragment(2), family, 'two', 'b'),
       ])
-      expect(Object.keys(merged?.[family] ?? {})).toContain('one')
-      expect(Object.keys(merged?.[family] ?? {})).toContain('two')
+      expect(merged?.used).toEqual([0, 1])
+      expect(merged?.graph[family]).toMatchObject({
+        one: sample(family, 'a'),
+        two: sample(family, 'b'),
+      })
     })
 
     test('refuses partitions that disagree on a key', () => {
       expect(
-        mergePartitionedGraphs([
-          withEntry(fragment(1), family, 'key', sample(family, 'a')),
-          withEntry(fragment(2), family, 'key', sample(family, 'b')),
+        mergePartitionedFragments([
+          withEntry(fragment(1), family, 'key', 'a'),
+          withEntry(fragment(2), family, 'key', 'b'),
         ]),
       ).toBeNull()
     })
 
     test('merges concurrent writers that add different keys', () => {
-      const expected = baseGraph()
+      const expected = graph()
       const merged = mergeConcurrentGraphs(
         expected,
-        withEntry(expected, family, 'ours', sample(family, 'a')),
-        withEntry(expected, family, 'theirs', sample(family, 'b')),
+        withEntry(expected, family, 'ours', 'a'),
+        withEntry(expected, family, 'theirs', 'b'),
       )
-      expect(Object.keys(merged?.[family] ?? {})).toEqual(
-        expect.arrayContaining(['ours', 'theirs']),
-      )
+      expect(merged?.[family]).toMatchObject({
+        ours: sample(family, 'a'),
+        theirs: sample(family, 'b'),
+      })
     })
 
     test('refuses concurrent writers that change a key differently', () => {
-      const expected = baseGraph()
+      const expected = graph()
       expect(
         mergeConcurrentGraphs(
           expected,
-          withEntry(expected, family, 'key', sample(family, 'a')),
-          withEntry(expected, family, 'key', sample(family, 'b')),
+          withEntry(expected, family, 'key', 'a'),
+          withEntry(expected, family, 'key', 'b'),
         ),
       ).toBeNull()
     })
   })
 
-  test('pool content-addressed maps instead of conflict-checking them', () => {
-    const left = baseGraph()
-    const right = baseGraph()
-    const template = {
-      b: {},
-      branchMap: {},
-      f: {},
-      fnMap: {},
-      s: {},
-      statementMap: {},
+  test('pools referenced content-addressed maps instead of conflict-checking them', () => {
+    const left = fragment(1)
+    const right = fragment(2)
+    const alternate = { ...TEMPLATE, s: { 0: 0 } }
+    left.coverageMaps = { same: TEMPLATE }
+    right.coverageMaps = { same: alternate }
+    left.collectionCoverage = {
+      file: { 'src/a.ts': { b: {}, f: {}, map: 'same', s: {} } },
     }
-    left.coverageMaps = { same: template }
-    right.coverageMaps = { same: { ...template, s: { 0: 0 } } }
-    expect(mergeFamilies(null, left, right)).toBe(true)
+    right.collectionCoverage = structuredClone(left.collectionCoverage)
+    const merged = mergePartitionedFragments([left, right])
+    expect(merged?.graph.coverageMaps).toEqual({ same: alternate })
+    expect(merged?.graph.collectionCoverage).toEqual(left.collectionCoverage)
   })
 })

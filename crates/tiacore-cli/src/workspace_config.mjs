@@ -11,38 +11,69 @@ process.stdout.write = (chunk, encoding, callback) => {
   done?.()
   return written
 }
-const message = (error) => error instanceof Error ? error.message : String(error)
+const message = (error) =>
+  error instanceof Error ? error.message : String(error)
 const runners = new Map()
 
 try {
   const module = await import(pathToFileURL(location).href)
   const configured = module.default ?? module.workspace
   if (configured === undefined) {
-    throw new Error(`TIA workspace config ${config} must export default or workspace`)
+    throw new Error(
+      `TIA workspace config ${config} must export default or workspace`,
+    )
   }
   if (typeof configured?.run === 'function' && !('lanes' in configured)) {
     const receipt = await configured.run()
     send({ id: 0, result: { receipt, success: Boolean(receipt?.success) } })
   } else {
     const { lanes, concurrency, failFast, root } = configured
-    if (!Array.isArray(lanes)) throw new Error('TIA workspace options lanes Expected array')
+    if (!Array.isArray(lanes))
+      throw new Error('TIA workspace options lanes Expected array')
     if (concurrency !== undefined && !Number.isFinite(concurrency)) {
-      throw new Error('TIA workspace options concurrency Expected a finite number')
+      throw new Error(
+        'TIA workspace options concurrency Expected a finite number',
+      )
     }
-    const options = { concurrency, failFast, root, lanes: lanes.map((lane) => {
-      const { id, command, arguments: args, cwd, dependsOn, environment, resourceLocks, runner } = lane
-      if ((command === undefined) === (runner === undefined)) {
-        throw new Error(`TIA workspace lane ${id} must define exactly one command or runner`)
-      }
-      if (runner !== undefined) {
-        if (typeof runner?.run !== 'function') {
-          throw new Error('TIA workspace options runner Expected an object with a run() method')
+    const options = {
+      concurrency,
+      failFast,
+      root,
+      lanes: lanes.map((lane) => {
+        const {
+          id,
+          command,
+          arguments: args,
+          cwd,
+          dependsOn,
+          environment,
+          resourceLocks,
+          runner,
+        } = lane
+        if ((command === undefined) === (runner === undefined)) {
+          throw new Error(
+            `TIA workspace lane ${id} must define exactly one command or runner`,
+          )
         }
-        runners.set(id, runner)
-      }
-      return { id, command: command ?? 'node', arguments: args, cwd, dependsOn, environment,
-        resourceLocks }
-    }) }
+        if (runner !== undefined) {
+          if (typeof runner?.run !== 'function') {
+            throw new Error(
+              'TIA workspace options runner Expected an object with a run() method',
+            )
+          }
+          runners.set(id, runner)
+        }
+        return {
+          id,
+          command: command ?? 'node',
+          arguments: args,
+          cwd,
+          dependsOn,
+          environment,
+          resourceLocks,
+        }
+      }),
+    }
     send({ id: 0, result: { options, runners: [...runners.keys()] } })
     if (runners.size > 0) {
       const input = createInterface({ input: process.stdin })

@@ -1,14 +1,13 @@
+import * as fc from 'fast-check'
+import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 
-import { describe, expect, it } from '@effect/vitest'
-import * as Arbitrary from 'effect/Arbitrary'
-import * as Schema from 'effect/Schema'
 import { Ajv2020 } from 'ajv/dist/2020.js'
 
 import {
   parseArtifactEnvelope,
   parseImpactGraph,
-} from '../../src/wire/decode.ts'
+} from '../../src/native/protocol.ts'
 
 // The committed schemas in docs/protocol/schemas/ are what the Python and Go SDKs and third
 // parties validate against. Anything the 2.0 decoder accepts must pass them,
@@ -43,19 +42,16 @@ function accepts(parse: (value: unknown) => unknown, value: unknown): boolean {
   }
 }
 
-const text = Arbitrary.schema(
-  Schema.Literals(['a', 'suite:a', 'z', ' padded ']),
-)
-const path = Arbitrary.schema(
-  Schema.Literals(['src/a.ts', 'lib/b.ts', 'test/a.test.ts']),
-)
-const graph = Arbitrary.all({
-  complete: Arbitrary.schema(Schema.Boolean),
-  ids: Arbitrary.array(text, { maxLength: 3 }),
-  knownSources: Arbitrary.array(path, { maxLength: 3 }),
-  sources: Arbitrary.array(path, { maxLength: 3 }),
-}).pipe(
-  Arbitrary.map(({ complete, ids, knownSources, sources }) => ({
+const text = fc.constantFrom('a', 'suite:a', 'z', ' padded ')
+const path = fc.constantFrom('src/a.ts', 'lib/b.ts', 'test/a.test.ts')
+const graph = fc
+  .record({
+    complete: fc.boolean(),
+    ids: fc.array(text, { maxLength: 3 }),
+    knownSources: fc.array(path, { maxLength: 3 }),
+    sources: fc.array(path, { maxLength: 3 }),
+  })
+  .map(({ complete, ids, knownSources, sources }) => ({
     complete,
     environmentFingerprint: '',
     fingerprint: 'project',
@@ -75,35 +71,38 @@ const graph = Arbitrary.all({
       id,
       project: 'p',
     })),
-  })),
-)
+  }))
 
 describe('committed JSON Schemas', () => {
-  it.prop(
-    'accept every impact graph the decoder accepts',
-    [graph],
-    ([candidate]) => {
-      if (accepts(parseImpactGraph, candidate))
-        expect(validateGraph(candidate)).toBe(true)
-    },
-    { arbitrary: { runs: 500 } },
-  )
+  it('accept every impact graph the decoder accepts', () => {
+    expect(() =>
+      fc.assert(
+        fc.property(graph, (candidate) => {
+          if (accepts(parseImpactGraph, candidate))
+            expect(validateGraph(candidate)).toBe(true)
+        }),
+        { numRuns: 500 },
+      ),
+    ).not.toThrow()
+  })
 
-  it.prop(
-    'accept every artifact envelope the decoder accepts',
-    [graph],
-    ([candidate]) => {
-      const envelope = {
-        adapter: 'vitest',
-        artifactId: 'a1',
-        graph: candidate,
-        runId: 'r1',
-      }
-      if (accepts(parseArtifactEnvelope, envelope))
-        expect(validateEnvelope(envelope)).toBe(true)
-    },
-    { arbitrary: { runs: 200 } },
-  )
+  it('accept every artifact envelope the decoder accepts', () => {
+    expect(() =>
+      fc.assert(
+        fc.property(graph, (candidate) => {
+          const envelope = {
+            adapter: 'vitest',
+            artifactId: 'a1',
+            graph: candidate,
+            runId: 'r1',
+          }
+          if (accepts(parseArtifactEnvelope, envelope))
+            expect(validateEnvelope(envelope)).toBe(true)
+        }),
+        { numRuns: 200 },
+      ),
+    ).not.toThrow()
+  })
 
   it('reject every invalid conformance graph the schema can express', () => {
     const vectors: { vectors: { graph: unknown; name: string }[] } = JSON.parse(

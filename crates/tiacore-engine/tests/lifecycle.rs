@@ -1,6 +1,6 @@
 mod common;
 
-use std::collections::BTreeMap;
+use std::{cell::Cell, collections::BTreeMap};
 
 use tiacore_artifacts::{
     restore::{ArtifactProvider, ArtifactProviderContext, TiaArtifactCandidate},
@@ -10,7 +10,11 @@ use tiacore_engine::{
     baseline::{
         fingerprint::FingerprintEnvironment, LiveBaselines, MemoryBaselines, MemoryProject,
     },
-    lifecycle::{CommitOutcome, CommitSkipped},
+    lifecycle::{
+        begin_run, ArtifactRestoreOptions, BeginRunInput, CommitOutcome, CommitSkipped,
+        ProjectSnapshot,
+    },
+    plan::runtime::RuntimePlanOptions,
     replay::{ReplayAdapter, ReplayComplete},
     verification_snapshot::snapshot_name,
     TiaCore, TiaCoreOptions, TiaObservation,
@@ -18,8 +22,10 @@ use tiacore_engine::{
 use tiacore_store::{FileGraphStore, MemoryGraphStore};
 use tiacore_wire::{
     artifacts::TiaArtifactId,
-    ports::GraphStore,
-    runtime_graph::{CachedTestResult, CachedTestState, RuntimePartition, TiaRuntimeGraph},
+    ports::{GraphCommit, GraphCommitResult, GraphStore, StoredGraph},
+    runtime_graph::{
+        BaselineSource, CachedTestResult, CachedTestState, RuntimePartition, TiaRuntimeGraph,
+    },
     verification::{
         RunMode, RunPlanArtifactId, RunPlanBaselineOrigin, TiaReplayRunEvent,
         TiaVerificationSnapshot,
@@ -280,6 +286,96 @@ impl ArtifactProvider for Fragments {
                 id: TiaArtifactId::Str(format!("shard-{}", index + 1)),
             })
             .collect())
+    }
+}
+
+#[derive(Default)]
+struct CountingStore {
+    store: MemoryGraphStore,
+    reads: Cell<usize>,
+}
+
+impl GraphStore for CountingStore {
+    fn read(&self, cache_dir: &str) -> StoredGraph {
+        self.reads.set(self.reads.get() + 1);
+        self.store.read(cache_dir)
+    }
+
+    fn commit(&self, cache_dir: &str, commit: GraphCommit) -> Result<GraphCommitResult, TiaError> {
+        self.store.commit(cache_dir, commit)
+    }
+
+    fn purge(&self, cache_dir: &str) -> Result<(), TiaError> {
+        self.store.purge(cache_dir)
+    }
+}
+
+#[test]
+fn prepare_reuses_the_restore_read_until_a_provider_commits_a_graph() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().to_str().unwrap();
+    let mut graph = tiacore_store::update::empty_graph();
+    graph.fingerprint = "current".into();
+    graph.complete = true;
+    graph.baseline.source = Some(BaselineSource::Filesystem);
+    let baselines = MemoryBaselines::default();
+    let trust = TiaArtifactTrustPolicy {
+        allow_unsigned: true,
+        ..TiaArtifactTrustPolicy::default()
+    };
+    for (local, available, reads, origin) in [
+        (true, false, 1, RunPlanBaselineOrigin::Local),
+        (false, false, 1, RunPlanBaselineOrigin::None),
+        (false, true, 2, RunPlanBaselineOrigin::Artifact),
+    ] {
+        let store = CountingStore::default();
+        if local {
+            store
+                .commit(
+                    "cache",
+                    GraphCommit {
+                        graph: graph.clone(),
+                        expected: None,
+                        expected_digest: None,
+                        lock_timeout_ms: None,
+                        stale_lock_ms: None,
+                    },
+                )
+                .unwrap();
+        }
+        let provider = Fragments(if available {
+            vec![graph.clone()]
+        } else {
+            Vec::new()
+        });
+        let begun = begin_run(
+            BeginRunInput {
+                cache_dir: "cache",
+                coverage_requested: false,
+                ignored_prefixes: &[],
+                options: &RuntimePlanOptions::default(),
+                partitioned: false,
+                restore: Some(ArtifactRestoreOptions {
+                    log: false,
+                    providers: &[&provider],
+                    runner: None,
+                    trust: Some(&trust),
+                }),
+                root,
+                snapshot: ProjectSnapshot {
+                    baseline: None,
+                    fingerprint: graph.fingerprint.clone(),
+                },
+                test_files: None,
+                write_cache_dir: None,
+            },
+            &store,
+            &baselines,
+        )
+        .unwrap();
+        assert_eq!(store.reads.get(), reads);
+        assert_eq!(begun.plan.baseline.origin, origin);
+        assert_eq!(begun.graph.is_some(), local || available);
     }
 }
 

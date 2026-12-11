@@ -1,25 +1,23 @@
-import { fstatSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import * as NodeServices from '@effect/platform-node/NodeServices'
-import * as Effect from 'effect/Effect'
-import * as Deferred from 'effect/Deferred'
-import * as Fiber from 'effect/Fiber'
-import * as FileSystem from 'effect/FileSystem'
-import * as PlatformError from 'effect/PlatformError'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { VERSION } from '../../../src/core/version.ts'
 import {
-  DELETED_HASH,
   fingerprintRuntime,
-  hashBytes,
+  fingerprintProject,
   hashFile,
-  projectFingerprint,
-  STRUCTURAL_FILE_PATTERN,
-  UNAVAILABLE_HASH,
-} from '../../../src/engine/baseline/fingerprint.ts'
-import type { FingerprintOptions } from '../../../src/engine/baseline/options.ts'
+} from '../../../src/native/engine.ts'
+import { sha256Hex } from '../../../src/native/protocol.ts'
+type FingerprintOptions = NonNullable<
+  Parameters<typeof fingerprintProject>[0]['options']
+>
+
+const hashBytes = (value: string | Uint8Array) =>
+  sha256Hex(typeof value === 'string' ? Buffer.from(value) : Buffer.from(value))
+const DELETED_HASH = '<deleted>'
+const UNAVAILABLE_HASH = '<unavailable>'
 import { legacy } from '../../support/legacy.ts'
 import { cleanupScratch, put, scratch } from '../support/repos.ts'
 
@@ -39,57 +37,21 @@ const options: FingerprintOptions = {
   onUnknownChange: 'full',
 }
 
-const withFs = <A, E>(
-  program: (
-    fs: FileSystem.FileSystem,
-  ) => Effect.Effect<A, E, FileSystem.FileSystem>,
+const fingerprint = (
+  root: string,
+  extra: string[] = [],
+  opts = options,
+  bunVersion?: string,
 ) =>
-  Effect.runPromise(
-    Effect.flatMap(FileSystem.FileSystem, program).pipe(
-      Effect.provide(NodeServices.layer),
-    ),
-  )
-
-const fingerprint = (root: string, extra: string[] = [], opts = options) =>
-  Effect.runPromise(
-    projectFingerprint(root, opts, extra).pipe(
-      Effect.provide(NodeServices.layer),
-    ),
-  )
-
-/** Runs `body` with `process.versions.bun` set, then restores it. */
-const withBun = async <T>(
-  version: string | undefined,
-  body: () => Promise<T>,
-): Promise<T> => {
-  const versions = process.versions as NodeJS.ProcessVersions & {
-    bun?: string
-  }
-  const had = Object.hasOwn(versions, 'bun')
-  const previous = versions.bun
-  try {
-    if (version === undefined) Reflect.deleteProperty(versions, 'bun')
-    else {
-      Object.defineProperty(versions, 'bun', {
-        configurable: true,
-        enumerable: true,
-        value: version,
-        writable: true,
-      })
-    }
-    return await body()
-  } finally {
-    if (!had) Reflect.deleteProperty(versions, 'bun')
-    else {
-      Object.defineProperty(versions, 'bun', {
-        configurable: true,
-        enumerable: true,
-        value: previous,
-        writable: true,
-      })
-    }
-  }
-}
+  fingerprintProject({
+    root,
+    options: opts,
+    extraFiles: extra,
+    environment: {
+      nodeVersion: process.versions.node,
+      ...(bunVersion === undefined ? {} : { bunVersion }),
+    },
+  })
 
 afterEach(cleanupScratch)
 
@@ -107,8 +69,7 @@ describe('hashing', () => {
     put(root, 'a.ts', 'content')
     symlinkSync(join(root, 'missing'), join(root, 'broken'))
     symlinkSync(join(root, 'a.ts'), join(root, 'link'))
-    const hash = (name: string) =>
-      withFs((fs) => hashFile(fs, join(root, name)))
+    const hash = (name: string) => hashFile(join(root, name))
     expect(await hash('a.ts')).toBe(oracle.hashFile(join(root, 'a.ts')))
     expect(await hash('link')).toBe(await hash('a.ts'))
     expect(await hash('nope.ts')).toBe(DELETED_HASH)
@@ -124,152 +85,22 @@ describe('hashing', () => {
     const big = join(root, 'big')
     writeFileSync(big, '')
     truncateSync(big, 2 ** 31)
-    expect(await withFs((fs) => hashFile(fs, big))).toBe(UNAVAILABLE_HASH)
+    expect(hashFile(big)).toBe(UNAVAILABLE_HASH)
   })
 
-  test('hashes files on both sides of the streaming threshold', async () => {
+  test('hashes and closes files on either side of the stream buffer size', () => {
     const root = scratch()
-    const counts = { read: 0, stream: 0 }
-    await withFs((fs) =>
-      Effect.gen(function* () {
-        const measured = FileSystem.FileSystem.of({
-          ...fs,
-          readFile: (path) => {
-            counts.read += 1
-            return fs.readFile(path)
-          },
-          stream: (path, streamOptions) => {
-            counts.stream += 1
-            return fs.stream(path, streamOptions)
-          },
-        })
-        for (const size of [
-          8 * 1024 * 1024 - 1,
-          8 * 1024 * 1024,
-          9 * 1024 * 1024 + 13,
-        ]) {
-          const content = Buffer.alloc(size, size % 251)
-          const path = join(root, String(size))
-          writeFileSync(path, content)
-          expect(yield* hashFile(measured, path)).toBe(hashBytes(content))
-          if (size === 8 * 1024 * 1024) {
-            const effect = hashFile(measured, path)
-            expect(
-              yield* Effect.all([effect, effect], { concurrency: 2 }),
-            ).toEqual([hashBytes(content), hashBytes(content)])
-          }
-        }
-      }),
-    )
-    expect(counts).toEqual({ read: 1, stream: 4 })
-  })
-
-  test('maps stream read failures to sentinels and closes the file', async () => {
-    const root = scratch()
-    const path = join(root, 'large')
-    writeFileSync(path, Buffer.alloc(8 * 1024 * 1024))
-    for (const [tag, expected] of [
-      ['NotFound', DELETED_HASH],
-      ['PermissionDenied', UNAVAILABLE_HASH],
-    ] as const) {
-      await withFs((fs) =>
-        Effect.gen(function* () {
-          let descriptor = -1
-          let reads = 0
-          const controlled = FileSystem.make({
-            ...fs,
-            open: (filePath, openOptions) =>
-              fs.open(filePath, openOptions).pipe(
-                Effect.map((file) => {
-                  descriptor = Reflect.get(file, 'fd') as number
-                  return new Proxy(file, {
-                    get(target, property, receiver) {
-                      if (property === 'readAlloc') {
-                        return (size: number) =>
-                          Effect.suspend(() => {
-                            reads += 1
-                            return reads === 1
-                              ? file.readAlloc(size)
-                              : Effect.fail(
-                                  PlatformError.systemError({
-                                    _tag: tag,
-                                    method: 'read',
-                                    module: 'FileSystem',
-                                  }),
-                                )
-                          })
-                      }
-                      const value: unknown = Reflect.get(
-                        target,
-                        property,
-                        receiver,
-                      )
-                      return typeof value === 'function'
-                        ? value.bind(target)
-                        : value
-                    },
-                  })
-                }),
-              ),
-          })
-          expect(yield* hashFile(controlled, path)).toBe(expected)
-          expect(reads).toBe(2)
-          expect(() => fstatSync(descriptor)).toThrow('EBADF')
-        }),
-      )
+    for (const size of [65535, 65537, 256 * 1024]) {
+      const file = join(root, 'payload')
+      const content = Buffer.alloc(size, 42)
+      writeFileSync(file, content)
+      expect(hashFile(file)).toBe(oracle.hashBytes(content))
     }
-  })
-
-  test('closes the streamed file when hashing is interrupted', async () => {
-    const root = scratch()
-    const path = join(root, 'large')
-    writeFileSync(path, Buffer.alloc(8 * 1024 * 1024))
-    await withFs((fs) =>
-      Effect.gen(function* () {
-        const entered = yield* Deferred.make<void>()
-        let descriptor = -1
-        const controlled = FileSystem.make({
-          ...fs,
-          open: (filePath, openOptions) =>
-            fs.open(filePath, openOptions).pipe(
-              Effect.map((file) => {
-                descriptor = Reflect.get(file, 'fd') as number
-                return new Proxy(file, {
-                  get(target, property, receiver) {
-                    if (property === 'readAlloc') {
-                      return () =>
-                        Deferred.succeed(entered, undefined).pipe(
-                          Effect.andThen(Effect.never),
-                        )
-                    }
-                    const value: unknown = Reflect.get(
-                      target,
-                      property,
-                      receiver,
-                    )
-                    return typeof value === 'function'
-                      ? value.bind(target)
-                      : value
-                  },
-                })
-              }),
-            ),
-        })
-        const fiber = yield* Effect.forkChild(hashFile(controlled, path))
-        yield* Deferred.await(entered)
-        expect(fstatSync(descriptor).isFile()).toBe(true)
-        yield* Fiber.interrupt(fiber)
-        expect(() => fstatSync(descriptor)).toThrow('EBADF')
-      }),
-    )
   })
 })
 
 describe('project fingerprint', () => {
   test('keeps the structural file pattern of 1.x', () => {
-    expect(STRUCTURAL_FILE_PATTERN.source).toBe(
-      constants.STRUCTURAL_FILE_PATTERN.source,
-    )
     for (const name of [
       'package.json',
       'package-lock.json',
@@ -284,15 +115,17 @@ describe('project fingerprint', () => {
       'vitest.config.mts',
       'vitest.config.js',
       'vitest.unit.config.ts',
+      'sub/package.json',
+      'vitest.workspace.ts',
+      'xpackage.json',
     ]) {
-      expect(STRUCTURAL_FILE_PATTERN.test(name), name).toBe(
+      const root = scratch()
+      const original = fingerprint(root)
+      put(root, name)
+      expect(fingerprint(root) !== original, name).toBe(
         constants.STRUCTURAL_FILE_PATTERN.test(name),
       )
     }
-    expect(STRUCTURAL_FILE_PATTERN.test('package.json')).toBe(true)
-    expect(STRUCTURAL_FILE_PATTERN.test('sub/package.json')).toBe(false)
-    expect(STRUCTURAL_FILE_PATTERN.test('vitest.workspace.ts')).toBe(false)
-    expect(STRUCTURAL_FILE_PATTERN.test('xpackage.json')).toBe(false)
   })
 
   test('binds to structure, options, platform, Node major, runtime and version', async () => {
@@ -332,14 +165,14 @@ describe('project fingerprint', () => {
   })
 
   test('names Bun by its major and Node.js otherwise', () => {
-    expect(fingerprintRuntime({})).toBe('node')
-    expect(fingerprintRuntime({ bun: undefined })).toBe('node')
-    expect(fingerprintRuntime({ bun: '' })).toBe('node')
-    expect(fingerprintRuntime({ bun: '.' })).toBe('node')
-    expect(fingerprintRuntime({ bun: '1.4.4' })).toBe('bun-1')
-    expect(fingerprintRuntime({ bun: '1.9.0' })).toBe('bun-1')
-    expect(fingerprintRuntime({ bun: '2.0.0' })).toBe('bun-2')
-    expect(fingerprintRuntime({ bun: '1.4.4', node: '26.3.0' })).toBe('bun-1')
+    expect(fingerprintRuntime()).toBe('node')
+    expect(fingerprintRuntime(undefined)).toBe('node')
+    expect(fingerprintRuntime('')).toBe('node')
+    expect(fingerprintRuntime('.')).toBe('node')
+    expect(fingerprintRuntime('1.4.4')).toBe('bun-1')
+    expect(fingerprintRuntime('1.9.0')).toBe('bun-1')
+    expect(fingerprintRuntime('2.0.0')).toBe('bun-2')
+    expect(fingerprintRuntime('1.4.4')).toBe('bun-1')
   })
 
   test('a Bun fingerprint differs from Node when the Node major matches', async () => {
@@ -363,16 +196,14 @@ describe('project fingerprint', () => {
         }),
       )
 
-    const onNode = await withBun(undefined, () => fingerprint(root))
-    const onBun = await withBun('1.4.4', () => fingerprint(root))
+    const onNode = fingerprint(root, [], options, undefined)
+    const onBun = fingerprint(root, [], options, '1.4.4')
     expect(onNode).toBe(payload('node'))
     expect(onBun).toBe(payload('bun-1'))
     expect(onBun).not.toBe(onNode)
-    expect(await withBun('1.9.0', () => fingerprint(root))).toBe(onBun)
-    expect(await withBun('2.0.0', () => fingerprint(root))).toBe(
-      payload('bun-2'),
-    )
-    expect(await withBun('', () => fingerprint(root))).toBe(onNode)
+    expect(fingerprint(root, [], options, '1.9.0')).toBe(onBun)
+    expect(fingerprint(root, [], options, '2.0.0')).toBe(payload('bun-2'))
+    expect(fingerprint(root, [], options, '')).toBe(onNode)
   })
 
   test('hashes structural files of the root only, and not through symlinks', async () => {
@@ -407,11 +238,8 @@ describe('project fingerprint', () => {
   })
 
   test('fails with an I/O error when the root cannot be read', async () => {
-    const exit = await Effect.runPromise(
-      Effect.flip(projectFingerprint('/definitely/not/here', options)).pipe(
-        Effect.provide(NodeServices.layer),
-      ),
+    expect(() => fingerprint('/definitely/not/here')).toThrow(
+      expect.objectContaining({ _tag: 'TiaIo' }),
     )
-    expect(exit._tag).toBe('TiaIo')
   })
 })

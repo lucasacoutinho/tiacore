@@ -1,6 +1,5 @@
 import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks'
 
-import * as Effect from 'effect/Effect'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { installProbe } from '../../../src/probe/index.ts'
@@ -9,10 +8,6 @@ import {
   type LeftoverTracking,
 } from '../../../src/runners/vitest/leftover.ts'
 import { World, type Increment } from '../../support/coverage-world.ts'
-
-// A detached Effect fiber forked by one test and finished during the next one.
-// The fiber and the later test touch different files; the question is which
-// window the fiber's file lands in. Real Effect, a synthetic `__coverage__`.
 
 const LATE_FILE = 3
 const OWN_FILE = 1
@@ -53,9 +48,9 @@ interface Scenario {
 }
 
 /**
- * Test `forker` forks a detached fiber and ends. Test `neighbour` then runs,
- * touches its own file, and waits until the fiber has touched the late file.
- * `fiberSteps` is how many resumptions of the fiber touch the late file.
+ * Test `forker` starts detached work and ends. Test `neighbour` then runs,
+ * touches its own file, and waits until the task has touched the late file.
+ * `steps` is how many resumptions of the task touch the late file.
  */
 async function run(options: {
   readonly forkOutsideTests?: boolean
@@ -73,22 +68,20 @@ async function run(options: {
   const finished = latch()
   const steps = options.steps ?? 1
 
-  const fiber = Effect.promise(() => released.opened).pipe(
-    Effect.andThen(
-      Effect.gen(function* () {
-        for (let step = 0; step < steps; step += 1) {
-          yield* Effect.sleep(1)
-          yield* Effect.sync(() => world.apply(hit(LATE_FILE)))
-        }
-        finished.open()
-      }),
-    ),
-  )
+  const detached = async (resource: AsyncResource) => {
+    await released.opened
+    for (let step = 0; step < steps; step += 1) {
+      await tick()
+      resource.runInAsyncScope(() => world.apply(hit(LATE_FILE)))
+    }
+    resource.emitDestroy()
+    finished.open()
+  }
 
   probe.beginTest('forker')
   await scoped('forker', async () => {
     world.apply(hit(FORKER_FILE))
-    await Effect.runPromise(Effect.forkDetach(fiber).pipe(Effect.asVoid))
+    void detached(new AsyncResource('detached test task'))
     await tick()
   })
   const forker = probe.endTest('forker')
@@ -103,8 +96,8 @@ async function run(options: {
   return { forker, module: probe.closeModule(), neighbour }
 }
 
-describe('leftover fiber work', () => {
-  test('without tracking, a detached fiber is charged to the window it finishes in', async () => {
+describe('leftover task work', () => {
+  test('without tracking, a detached task is charged to the window it finishes in', async () => {
     const { forker, module, neighbour } = await run({ track: false })
 
     expect(forker.files).toEqual([pathOf(FORKER_FILE)])
@@ -112,7 +105,7 @@ describe('leftover fiber work', () => {
     expect(module.collectionFiles).toEqual([])
   })
 
-  test('charges a detached fiber of a finished test to collection, not to the running test', async () => {
+  test('charges a detached task of a finished test to collection, not to the running test', async () => {
     const { forker, module, neighbour } = await run({ track: true })
 
     expect(forker.files).toEqual([pathOf(FORKER_FILE)])
@@ -126,7 +119,7 @@ describe('leftover fiber work', () => {
     expect(module.concurrent).toBe(false)
   })
 
-  test('keeps the owner across every resumption of the fiber', async () => {
+  test('keeps the owner across every resumption of the task', async () => {
     const { module, neighbour } = await run({ steps: 3, track: true })
 
     expect(neighbour.files).toEqual([pathOf(OWN_FILE)])
@@ -144,7 +137,7 @@ describe('leftover fiber work', () => {
     expect(module.collectionFiles).toEqual([])
   })
 
-  test('keeps a fiber that finishes inside its own test in that test', async () => {
+  test('keeps a task that finishes inside its own test in that test', async () => {
     const world = new World()
     const probe = installProbe(() => world.coverage)
     tracking = trackLeftoverWork(probe)
@@ -152,18 +145,10 @@ describe('leftover fiber work', () => {
 
     probe.beginTest('inside')
     await tracking?.run('inside', async () => {
-      await Effect.runPromise(
-        Effect.forkDetach(
-          Effect.sleep(1).pipe(
-            Effect.andThen(
-              Effect.sync(() => {
-                world.apply(hit(LATE_FILE))
-                done.open()
-              }),
-            ),
-          ),
-        ).pipe(Effect.asVoid),
-      )
+      void tick().then(() => {
+        world.apply(hit(LATE_FILE))
+        done.open()
+      })
       await done.opened
     })
     const inside = probe.endTest('inside')
@@ -172,7 +157,7 @@ describe('leftover fiber work', () => {
     expect(probe.closeModule().collectionFiles).toEqual([])
   })
 
-  test('charges a fiber that finishes between tests to collection, as before', async () => {
+  test('charges a task that finishes between tests to collection, as before', async () => {
     const world = new World()
     const probe = installProbe(() => world.coverage)
     tracking = trackLeftoverWork(probe)
@@ -180,20 +165,12 @@ describe('leftover fiber work', () => {
     const finished = latch()
 
     probe.beginTest('forker')
-    await tracking?.run('forker', () =>
-      Effect.runPromise(
-        Effect.forkDetach(
-          Effect.promise(() => released.opened).pipe(
-            Effect.andThen(
-              Effect.sync(() => {
-                world.apply(hit(LATE_FILE))
-                finished.open()
-              }),
-            ),
-          ),
-        ).pipe(Effect.asVoid),
-      ),
-    )
+    tracking?.run('forker', () => {
+      void released.opened.then(() => {
+        world.apply(hit(LATE_FILE))
+        finished.open()
+      })
+    })
     await tick()
     probe.endTest('forker')
     released.open()
@@ -213,20 +190,12 @@ describe('leftover fiber work', () => {
     const released = latch()
 
     probe.beginTest('forker')
-    await first?.run('forker', () =>
-      Effect.runPromise(
-        Effect.forkDetach(
-          Effect.promise(() => released.opened).pipe(
-            Effect.andThen(
-              Effect.sync(() => {
-                world.apply(hit(LATE_FILE))
-                done.open()
-              }),
-            ),
-          ),
-        ).pipe(Effect.asVoid),
-      ),
-    )
+    first?.run('forker', () => {
+      void released.opened.then(() => {
+        world.apply(hit(LATE_FILE))
+        done.open()
+      })
+    })
     await tick()
     probe.endTest('forker')
     first?.stop()
@@ -238,38 +207,24 @@ describe('leftover fiber work', () => {
   })
 })
 
-describe('the async context Effect keeps', () => {
-  // The premise of leftover.ts: Effect 4 resumes a fiber inside the async
-  // context it captured when the fiber was forked or yielded, not inside the
-  // context of whoever settled the promise it waited for.
-  test('resumes a detached fiber in the context of the code that forked it', async () => {
+describe('async context inheritance', () => {
+  test('resumes a detached task in the context of the code that forked it', async () => {
     const store = new AsyncLocalStorage<string>()
     const seen: string[] = []
     const released = latch()
     const finished = latch()
 
-    await store.run('forker', () =>
-      Effect.runPromise(
-        Effect.forkDetach(
-          Effect.promise(() => released.opened).pipe(
-            Effect.andThen(
-              Effect.sync(() => {
-                seen.push(store.getStore() ?? 'none')
-                finished.open()
-              }),
-            ),
-            Effect.andThen(Effect.sleep(1)),
-            Effect.andThen(
-              Effect.sync(() => seen.push(store.getStore() ?? 'none')),
-            ),
-          ),
-        ).pipe(Effect.asVoid),
-      ),
-    )
+    store.run('forker', () => {
+      void released.opened.then(async () => {
+        seen.push(store.getStore() ?? 'none')
+        await tick()
+        seen.push(store.getStore() ?? 'none')
+        finished.open()
+      })
+    })
     await store.run('neighbour', async () => {
       released.open()
       await finished.opened
-      await new Promise((resolve) => setTimeout(resolve, 20))
     })
 
     expect(seen).toEqual(['forker', 'forker'])
