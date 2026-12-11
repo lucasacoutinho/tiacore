@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Coverage-guided properties for tiacore scalar and core kernels"
+description = "Coverage-guided properties for tiacore Rust crates"
 publish = false
 
 [dependencies]
@@ -16,6 +16,15 @@ ephyra-macros = "0.0.1"
 
 [features]
 coverage = ["ephyra/coverage"]
+
+[dev-dependencies]
+ed25519-dalek = { version = "2.2", features = ["pem", "pkcs8"] }
+pkcs8 = { version = "0.10", features = ["pem"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+tiacore-artifacts = { path = "../tiacore-artifacts" }
+tiacore-store = { path = "../tiacore-store" }
+tiacore-wire = { path = "../tiacore-wire" }
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true

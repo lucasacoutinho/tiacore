@@ -1,6 +1,8 @@
-//! Coverage-guided properties for the public tiacore Rust kernels.
+//! Coverage-guided properties for the public tiacore Rust APIs.
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+mod artifacts;
 #[cfg(test)]
 mod canonical;
 #[cfg(test)]
@@ -16,7 +18,11 @@ mod scalar;
 #[cfg(test)]
 mod selection;
 #[cfg(test)]
+mod store;
+#[cfg(test)]
 mod window;
+#[cfg(test)]
+mod wire;
 
 #[cfg(test)]
 fn coverage_for(kernel_crate: &str) -> ephyra::Config {

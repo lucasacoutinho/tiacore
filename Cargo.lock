@@ -1287,10 +1287,17 @@ dependencies = [
 name = "tiacore-ephyra"
 version = "3.0.0-alpha.0"
 dependencies = [
+ "ed25519-dalek",
  "ephyra",
  "ephyra-macros",
+ "pkcs8",
+ "serde_json",
+ "tiacore-artifacts",
  "tiacore-core",
  "tiacore-scalar",
+ "tiacore-store",
+ "tiacore-wire",
+ "zip",
 ]
 
 [[package]]
