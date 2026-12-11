@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 tiacore-scalar = { path = "../tiacore-scalar" }
 tiacore-core = { path = "../tiacore-core" }
+tiacore-engine = { path = "../tiacore-engine" }
 ephyra = "0.0.1"
 ephyra-macros = "0.0.1"
 

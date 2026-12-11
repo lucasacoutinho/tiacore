@@ -24,8 +24,8 @@ use crate::{
     },
     host_path::{project_relative, resolve_cache_dir, resolve_path},
     lifecycle::{
-        begin_run, commit_run, snapshot_project, ArtifactRestoreOptions, BeginRunInput, BegunRun,
-        CommitOutcome, CommitRunInput, RunObservations, RunStamp,
+        begin_run, commit_run_with_clock, snapshot_project, ArtifactRestoreOptions, BeginRunInput,
+        BegunRun, CommitOutcome, CommitRunInput, RunObservations, RunStamp,
     },
     plan::{
         protocol::UnknownChange,
@@ -34,7 +34,7 @@ use crate::{
     replay::{
         notify_run_complete, notify_run_start, replayed_results, ReplayAdapter, ReplayComplete,
     },
-    sorted_unique,
+    sorted_unique, timestamp,
     verification_snapshot::{
         verification_target, write_verification_snapshot, VerificationSnapshotInput,
         VerificationTarget,
@@ -162,6 +162,7 @@ pub struct TiaCore {
     env: BTreeMap<String, String>,
     store: Box<dyn GraphStore>,
     baselines: Box<dyn BaselineBackend>,
+    run_clock: Box<dyn Fn() -> String>,
     prepared: Option<Prepared>,
 }
 
@@ -214,8 +215,15 @@ impl TiaCore {
             env,
             store,
             baselines,
+            run_clock: Box::new(timestamp),
             prepared: None,
         })
+    }
+
+    /// Supplies the persisted graph's RFC 3339 timestamp for each commit.
+    pub fn with_run_clock(mut self, clock: impl Fn() -> String + 'static) -> Self {
+        self.run_clock = Box::new(clock);
+        self
     }
 
     fn fingerprint(&self) -> Result<String, TiaError> {
@@ -388,7 +396,7 @@ impl TiaCore {
     ) -> Result<CommitOutcome, TiaError> {
         let prepared = self.prepared()?;
         let executed_files = sorted_unique(update.executed_files.iter().cloned());
-        let outcome = commit_run(
+        let outcome = commit_run_with_clock(
             CommitRunInput {
                 fingerprint: self.fingerprint()?,
                 run: &prepared.run,
@@ -398,6 +406,7 @@ impl TiaCore {
             },
             self.store.as_ref(),
             self.baselines.as_ref(),
+            &self.run_clock,
         )?;
         let CommitOutcome::Committed(mut graph) = outcome else {
             return Ok(outcome);

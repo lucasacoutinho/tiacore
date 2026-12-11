@@ -328,6 +328,15 @@ pub fn commit_run(
     store: &dyn GraphStore,
     baselines: &dyn BaselineBackend,
 ) -> Result<CommitOutcome, TiaError> {
+    commit_run_with_clock(input, store, baselines, timestamp)
+}
+
+pub(crate) fn commit_run_with_clock(
+    input: CommitRunInput<'_>,
+    store: &dyn GraphStore,
+    baselines: &dyn BaselineBackend,
+    clock: impl FnOnce() -> String,
+) -> Result<CommitOutcome, TiaError> {
     let run = input.run;
     let skip = |reason| Ok(CommitOutcome::Skipped(reason));
     if input.fingerprint != run.snapshot.fingerprint {
@@ -373,7 +382,7 @@ pub fn commit_run(
             coverage_complete: input.stamp.coverage_complete,
             fingerprint: input.fingerprint,
             partition: input.partition,
-            updated_at: timestamp(),
+            updated_at: clock(),
         },
         present_files: update.present_files,
         previous: run

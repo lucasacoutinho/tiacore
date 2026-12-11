@@ -8,6 +8,8 @@ mod canonical;
 #[cfg(test)]
 mod cycle;
 #[cfg(test)]
+mod engine;
+#[cfg(test)]
 mod evidence;
 #[cfg(test)]
 mod merge;

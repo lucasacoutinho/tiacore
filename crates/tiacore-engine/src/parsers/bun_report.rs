@@ -160,9 +160,11 @@ pub fn parse_bun_junit(root: &str, xml: &str) -> Result<Vec<BunCase>, TiaError> 
 
 static SOURCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^SF:([^\r\n]+)\r?$").unwrap());
 static COUNTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^DA:[0-9]+,([0-9]+)").unwrap());
+static RECORD_END: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^end_of_record\r?$").unwrap());
 
 pub fn parse_bun_lcov(root: &str, lcov: &str) -> Vec<String> {
-    sorted_unique(lcov.split("end_of_record").filter_map(|record| {
+    sorted_unique(RECORD_END.split(lcov).filter_map(|record| {
         let source = SOURCE.captures(record)?.get(1)?.as_str();
         let covered = COUNTS
             .captures_iter(record)

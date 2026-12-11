@@ -49,6 +49,12 @@ fn bun_lcov_attributes_only_project_files_with_positive_line_hits() {
 }
 
 #[test]
+fn bun_lcov_uses_only_standalone_end_of_record_lines_as_delimiters() {
+    let report = "SF:src/end_of_record.ts\r\nDA:1,1\r\nend_of_record\r\nSF:src/other.ts\nDA:2,0\nend_of_record";
+    assert_eq!(parse_bun_lcov("/repo", report), ["src/end_of_record.ts"]);
+}
+
+#[test]
 fn playwright_imports_follow_the_typescript_loader_and_skip_nonliteral_esm() {
     let root = tempfile::tempdir().unwrap();
     let source = r#"

@@ -18,6 +18,7 @@ tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "0ec1fd441f5b0ab79
 tempfile = "3"
 tiacore-artifacts = { path = "../tiacore-artifacts" }
 tiacore-core = { path = "../tiacore-core" }
+tiacore-engine = { path = "../tiacore-engine" }
 tiacore-scalar = { path = "../tiacore-scalar" }
 tiacore-store = { path = "../tiacore-store" }
 tiacore-wire = { path = "../tiacore-wire" }

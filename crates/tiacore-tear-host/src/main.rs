@@ -1,5 +1,6 @@
 mod artifact;
 mod coverage;
+mod engine_lifecycle;
 mod graph_fixture;
 mod lifecycle;
 mod partition;
@@ -15,5 +16,6 @@ fn main() -> std::io::Result<()> {
         lifecycle::test::<retention::Retention>(),
         lifecycle::test::<store_commit::StoreCommit>(),
         lifecycle::test::<artifact::Artifacts>(),
+        lifecycle::test::<engine_lifecycle::EngineLifecycle>(),
     ])
 }
