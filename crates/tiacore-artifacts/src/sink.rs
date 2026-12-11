@@ -1,0 +1,136 @@
+use std::{
+    fs,
+    io::Write,
+    path::{Component, Path, PathBuf},
+};
+
+use tempfile::NamedTempFile;
+use tiacore_core::{
+    path::is_safe_relative_path,
+    retention::{resolve_retention, retention_problem, Retention, MANIFEST_KEY},
+};
+use tiacore_wire::{artifacts::TiaArtifactId, TiaError};
+use url::Url;
+
+use crate::{retention::prune_artifact_directory, support::io_error};
+
+pub const FILESYSTEM_SINK_NAME: &str = "filesystem artifact sink";
+const ESCAPES_DIRECTORY: &str = "TIA artifact sink key escapes its directory";
+
+pub struct ArtifactSinkInput<'a> {
+    pub body: &'a [u8],
+    pub content_type: &'a str,
+    pub key: &'a str,
+    pub sha256: &'a str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArtifactSinkResult {
+    pub id: Option<TiaArtifactId>,
+    pub url: String,
+}
+
+pub trait ArtifactSink {
+    fn name(&self) -> &str;
+    fn put(&self, input: ArtifactSinkInput<'_>) -> Result<ArtifactSinkResult, TiaError>;
+}
+
+pub struct FilesystemArtifactSink {
+    pub directory: PathBuf,
+    pub base_url: Option<String>,
+    pub retention: Retention,
+}
+
+impl ArtifactSink for FilesystemArtifactSink {
+    fn name(&self) -> &str {
+        FILESYSTEM_SINK_NAME
+    }
+
+    fn put(&self, input: ArtifactSinkInput<'_>) -> Result<ArtifactSinkResult, TiaError> {
+        put_to_directory(
+            &self.directory,
+            self.base_url.as_deref(),
+            input,
+            self.retention,
+        )
+    }
+}
+
+pub fn put_to_directory(
+    directory: &Path,
+    base_url: Option<&str>,
+    input: ArtifactSinkInput<'_>,
+    retention: Retention,
+) -> Result<ArtifactSinkResult, TiaError> {
+    if !is_safe_relative_path(input.key) || input.key.starts_with("..") {
+        return Err(TiaError::Invalid(ESCAPES_DIRECTORY.into()));
+    }
+    let segments: Vec<_> = Path::new(input.key)
+        .components()
+        .filter(|component| *component != Component::CurDir)
+        .collect();
+    let valid = |segment: &Component<'_>| matches!(segment, Component::Normal(_));
+    let (filename, parents) = segments
+        .split_last()
+        .filter(|_| segments.iter().all(valid))
+        .ok_or_else(|| TiaError::Invalid(ESCAPES_DIRECTORY.into()))?;
+    if let Some(problem) = retention_problem(retention) {
+        return Err(TiaError::Invalid(problem.into()));
+    }
+    let url = match base_url {
+        None => format!("./{}", input.key),
+        Some(base) => {
+            let base = if base.ends_with('/') {
+                base.into()
+            } else {
+                format!("{base}/")
+            };
+            Url::parse(&base)
+                .and_then(|url| url.join(input.key))
+                .map_err(|_| TiaError::Invalid("TIA artifact sink base URL is invalid".into()))?
+                .into()
+        }
+    };
+    let failed = |error: std::io::Error| io_error(error.to_string());
+    fs::create_dir_all(directory).map_err(failed)?;
+    let mut parent = directory.to_path_buf();
+    for segment in parents {
+        parent.push(segment);
+        match fs::create_dir(&parent) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !parent.symlink_metadata().map_err(failed)?.is_dir() {
+                    return Err(TiaError::Invalid(ESCAPES_DIRECTORY.into()));
+                }
+            }
+            Err(error) => return Err(failed(error)),
+        }
+    }
+    let mut temporary = temporary_sibling(&parent).map_err(failed)?;
+    temporary.write_all(input.body).map_err(failed)?;
+    temporary
+        .persist(parent.join(filename))
+        .map_err(|error| failed(error.error))?;
+    if input.key == MANIFEST_KEY
+        && let Some(policy) = resolve_retention(retention)
+        && let Err(error) = prune_artifact_directory(directory, policy, input.body)
+    {
+        eprintln!(
+            "TIA could not prune the artifact directory {}: {error}",
+            directory.display()
+        );
+    }
+    Ok(ArtifactSinkResult { id: None, url })
+}
+
+fn temporary_sibling(parent: &Path) -> std::io::Result<NamedTempFile> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o666))
+            .tempfile_in(parent)
+    }
+    #[cfg(not(unix))]
+    NamedTempFile::new_in(parent)
+}
