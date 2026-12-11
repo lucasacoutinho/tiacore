@@ -107,6 +107,7 @@ pub(crate) fn write_crash_report_with_headers(
         secret_name(key.to_str()?)
             .then(|| value.into_string().ok())
             .flatten()
+            .filter(|value| value.len() >= 8)
     });
     let serialized_headers = env::var("TIACORE_OTLP_HEADERS").ok();
     let env_headers = serialized_headers
