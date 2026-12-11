@@ -1,10 +1,9 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
-import * as Effect from 'effect/Effect'
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest'
 
-import { getBytes, getJson } from '../../src/engine/artifacts/http.ts'
+import { getBytes } from '../artifacts/provider-fixture.ts'
 import {
   clearSourceMapCaches,
   coveredSourceMapFiles,
@@ -79,8 +78,7 @@ afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()))
 })
 
-const get = (path: string) =>
-  Effect.runPromise(getBytes(fetch, `${base}${path}`, {}, LIMIT))
+const get = (path: string) => getBytes(`${base}${path}`, {}, LIMIT)
 
 function connections(): Promise<number> {
   return new Promise((resolve) => {
@@ -128,9 +126,9 @@ describe('artifact provider requests', () => {
     await expect(get('/declared-large')).resolves.toBeNull()
     await expect(get('/streamed-large')).resolves.toBeNull()
     await expect(get('/dropped')).resolves.toBeNull()
-    await expect(
-      Effect.runPromise(getJson(fetch, `${base}/ok`, {}, LIMIT)),
-    ).resolves.toEqual({ artifacts: [1, 2, 3] })
+    expect(JSON.parse(Buffer.from((await get('/ok'))!).toString())).toEqual({
+      artifacts: [1, 2, 3],
+    })
   })
 
   test('repeated requests retain no heap, and their sockets close', async () => {

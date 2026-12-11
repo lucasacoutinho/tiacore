@@ -18,7 +18,7 @@ use tiacore_artifacts::{
     filesystem::{FilesystemArtifactProvider, TiaFilesystemArtifactOptions},
     github_actions::{GitHubActionsArtifactProvider, TiaGitHubActionsOptions},
     gitlab_ci::{GitLabCiArtifactProvider, GitLabTokenHeader, TiaGitLabCiOptions},
-    http::UreqHttpClient,
+    http::{get_bytes, UreqHttpClient},
     http_manifest::{HttpManifestArtifactProvider, TiaHttpManifestOptions},
     portable_graph,
     publish::{self, TiaArtifactPublisherOptions, TiaFilesystemArtifactSinkOptions},
@@ -617,6 +617,17 @@ struct CallbackProvider {
     callback: Arc<JsonCallback>,
 }
 
+fn callback_context(context: ArtifactProviderContext<'_>) -> Value {
+    let mut value = json!({ "fingerprint": context.fingerprint });
+    if let Some(root) = context.root {
+        value["root"] = json!(root);
+    }
+    if let Some(runner) = context.runner {
+        value["runner"] = json!(runner);
+    }
+    value
+}
+
 impl ArtifactProvider for CallbackProvider {
     fn name(&self) -> &str {
         &self.name
@@ -630,11 +641,7 @@ impl ArtifactProvider for CallbackProvider {
             &self.callback,
             json!({
                 "index": self.index,
-                "context": {
-                    "fingerprint": context.fingerprint,
-                    "root": context.root,
-                    "runner": context.runner,
-                },
+                "context": callback_context(context),
             }),
         )?;
         Ok(candidates
@@ -643,6 +650,31 @@ impl ArtifactProvider for CallbackProvider {
             .flatten()
             .filter_map(|value| CandidateInput::deserialize(value).ok()?.into_candidate())
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod provider_context_tests {
+    use super::*;
+
+    #[test]
+    fn callback_context_omits_absent_optional_fields() {
+        assert_eq!(
+            callback_context(ArtifactProviderContext {
+                fingerprint: "fp",
+                root: None,
+                runner: None,
+            }),
+            json!({ "fingerprint": "fp" })
+        );
+        assert_eq!(
+            callback_context(ArtifactProviderContext {
+                fingerprint: "fp",
+                root: Some(std::path::Path::new("/work")),
+                runner: Some("node"),
+            }),
+            json!({ "fingerprint": "fp", "root": "/work", "runner": "node" })
+        );
     }
 }
 
@@ -676,6 +708,61 @@ impl SourcesInput {
     pub(crate) fn into_providers(self) -> Vec<Box<dyn ArtifactProvider + Send>> {
         self.0.into_iter().map(Into::into).collect()
     }
+}
+
+#[napi]
+pub async fn artifact_http_get_async(
+    url: String,
+    headers: BTreeMap<String, String>,
+    maximum_bytes: u32,
+) -> Result<Option<Buffer>> {
+    blocking(move || {
+        get_bytes(&*HTTP_CLIENT, &url, &headers, u64::from(maximum_bytes))
+            .map(|bytes| bytes.map(Buffer::from))
+            .map_err(native_error)
+    })
+    .await
+}
+
+#[napi]
+pub async fn load_artifact_source_async(source: Value, context: Value) -> Result<Value> {
+    #[derive(Deserialize)]
+    struct Context {
+        fingerprint: String,
+        root: Option<PathBuf>,
+        runner: Option<String>,
+    }
+    blocking(move || {
+        let source: SourceInput = decode(source, "artifact source")?;
+        let context: Context = decode(context, "artifact provider context")?;
+        let provider: Box<dyn ArtifactProvider + Send> = source.into();
+        let candidates = provider
+            .load(ArtifactProviderContext {
+                fingerprint: &context.fingerprint,
+                root: context.root.as_deref(),
+                runner: context.runner.as_deref(),
+            })
+            .map_err(native_error)?;
+        Ok(Value::Array(
+            candidates
+                .into_iter()
+                .map(|candidate| {
+                    let mut result = json!({"graph": candidate.graph, "id": candidate.id});
+                    if let Some(value) = candidate.attestation {
+                        result["attestation"] = json!(value);
+                    }
+                    if let Some(value) = candidate.graph_sha256 {
+                        result["graphSha256"] = json!(value);
+                    }
+                    if let Some(value) = candidate.group {
+                        result["group"] = json!(value);
+                    }
+                    result
+                })
+                .collect(),
+        ))
+    })
+    .await
 }
 
 #[derive(Deserialize)]

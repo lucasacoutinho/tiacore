@@ -11,13 +11,14 @@ import { strToU8, zipSync } from 'fflate'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { TiaArtifactCandidate } from '../../src/core/artifacts.ts'
-import { artifactProviders } from '../../src/engine/artifacts/restore.ts'
-import { createFilesystemArtifactProvider } from '../../src/engine/artifacts/filesystem.ts'
-import { createGitHubActionsArtifactProvider } from '../../src/engine/artifacts/github-actions.ts'
-import { createGitLabCiArtifactProvider } from '../../src/engine/artifacts/gitlab-ci.ts'
-import { createHttpManifestArtifactProvider } from '../../src/engine/artifacts/http-manifest.ts'
+import { commit, init, vcs } from '../engine/support/repos.ts'
 import {
   archive,
+  artifactProviders,
+  createFilesystemArtifactProvider,
+  createGitHubActionsArtifactProvider,
+  createGitLabCiArtifactProvider,
+  createHttpManifestArtifactProvider,
   cacheDirectory,
   graph,
   readStored,
@@ -25,7 +26,7 @@ import {
   sha256,
   temporaryRoot,
   writeStored,
-} from './support.ts'
+} from './provider-fixture.ts'
 
 const servers: Server[] = []
 const unsigned = { allowUnsigned: true }
@@ -266,31 +267,29 @@ describe('HTTP manifest provider', () => {
   })
 
   test('refuses other protocols, invalid URLs and failing manifests', async () => {
-    const never = vi.fn<typeof fetch>()
+    const calls: string[] = []
+    const base = await localServer((request, response) => {
+      calls.push(request.url ?? '')
+      response.writeHead(500).end('no')
+    })
     for (const url of [
       'ftp://example.test/m.json',
       'file:///etc/passwd',
       'nope',
     ]) {
       await expect(
-        loadFrom(createHttpManifestArtifactProvider({ url }, never), {
+        loadFrom(createHttpManifestArtifactProvider({ url }), {
           fingerprint: 'x',
         }),
       ).resolves.toBeNull()
     }
-    expect(never).not.toHaveBeenCalled()
-    const failing = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(new Response('no', { status: 500 }))
+    expect(calls).toEqual([])
     await expect(
-      loadFrom(
-        createHttpManifestArtifactProvider(
-          { url: 'https://a.test/m' },
-          failing,
-        ),
-        { fingerprint: 'x' },
-      ),
+      loadFrom(createHttpManifestArtifactProvider({ url: `${base}/m` }), {
+        fingerprint: 'x',
+      }),
     ).resolves.toBeNull()
+    expect(calls).toEqual(['/m'])
   })
 
   test('rejects an oversized, non-JSON or schema-invalid manifest as a whole', async () => {
@@ -319,30 +318,28 @@ describe('HTTP manifest provider', () => {
         version: 1,
       }),
     ]
-    for (const body of bodies) {
-      const request = vi
-        .fn<typeof fetch>()
-        .mockImplementation(async () => new Response(body))
+    const calls: string[] = []
+    const base = await localServer((request, response) => {
+      calls.push(request.url ?? '')
+      response.end(bodies[Number(request.url?.slice(1))])
+    })
+    for (let index = 0; index < bodies.length; index++) {
       await expect(
         loadFrom(
-          createHttpManifestArtifactProvider(
-            { url: 'https://a.test/m' },
-            request,
-          ),
+          createHttpManifestArtifactProvider({ url: `${base}/${index}` }),
           { fingerprint: 'x' },
         ),
       ).resolves.toBeNull()
-      expect(request).toHaveBeenCalledTimes(1)
     }
+    expect(calls).toHaveLength(bodies.length)
   })
 
   test('filters by fingerprint and runner, then keeps the first maxArtifacts', async () => {
     const zipped = archive('wanted')
     const downloads: string[] = []
-    const request = vi.fn<typeof fetch>().mockImplementation(async (input) => {
-      const url = String(input)
-      if (url.endsWith('/m.json')) {
-        return new Response(
+    const base = await localServer((request, response) => {
+      if (request.url === '/dir/m.json') {
+        response.end(
           JSON.stringify({
             artifacts: [
               { fingerprint: 'other', id: 'a', url: 'a.zip' },
@@ -355,21 +352,19 @@ describe('HTTP manifest provider', () => {
             version: 1,
           }),
         )
+      } else {
+        downloads.push(request.url ?? '')
+        response.end(Buffer.from(zipped))
       }
-      downloads.push(url)
-      return new Response(zipped)
     })
     const candidates = await loadFrom(
-      createHttpManifestArtifactProvider(
-        { maxArtifacts: 2, url: 'https://a.test/dir/m.json' },
-        request,
-      ),
+      createHttpManifestArtifactProvider({
+        maxArtifacts: 2,
+        url: `${base}/dir/m.json`,
+      }),
       { fingerprint: 'wanted', runner: 'node' },
     )
-    expect(downloads).toEqual([
-      'https://a.test/dir/c.zip',
-      'https://a.test/dir/d.zip',
-    ])
+    expect(downloads).toEqual(['/dir/c.zip', '/dir/d.zip'])
     expect(candidates).toBeNull()
   })
 })
@@ -449,59 +444,55 @@ describe('GitLab CI provider', () => {
 
   test('uses a given pipeline id, CI defaults and no header without a token', async () => {
     vi.stubEnv('CI_PROJECT_ID', '7')
-    vi.stubEnv('CI_API_V4_URL', 'https://gl.test/api/v4/')
-    const calls: Array<[string, Record<string, string>]> = []
-    const request = vi
-      .fn<typeof fetch>()
-      .mockImplementation(async (input, init) => {
-        calls.push([String(input), init?.headers as Record<string, string>])
-        return new Response('[]')
-      })
-    await loadFrom(
-      createGitLabCiArtifactProvider({ pipelineId: '55' }, request),
-      { fingerprint: 'x' },
-    )
+    const calls: Array<
+      [string | undefined, string | undefined, string | undefined]
+    > = []
+    const base = await localServer((request, response) => {
+      calls.push([
+        request.url,
+        request.headers['job-token'] as string | undefined,
+        request.headers['private-token'] as string | undefined,
+      ])
+      response.end('[]')
+    })
+    vi.stubEnv('CI_API_V4_URL', `${base}/api/v4/`)
+    await loadFrom(createGitLabCiArtifactProvider({ pipelineId: '55' }), {
+      fingerprint: 'x',
+    })
     expect(calls).toEqual([
       [
-        'https://gl.test/api/v4/projects/7/pipelines/55/jobs?scope%5B%5D=success&per_page=100',
-        {},
+        '/api/v4/projects/7/pipelines/55/jobs?scope%5B%5D=success&per_page=100',
+        undefined,
+        undefined,
       ],
     ])
-    const none = vi.fn<typeof fetch>()
     await expect(
       loadFrom(
-        createGitLabCiArtifactProvider(
-          { pipelineId: 'abc', projectId: 1 },
-          none,
-        ),
-        {
-          fingerprint: 'x',
-        },
+        createGitLabCiArtifactProvider({ pipelineId: 'abc', projectId: 1 }),
+        { fingerprint: 'x' },
       ),
     ).resolves.toBeNull()
     await expect(
-      loadFrom(createGitLabCiArtifactProvider({ projectId: ' ' }, none), {
+      loadFrom(createGitLabCiArtifactProvider({ projectId: ' ' }), {
         fingerprint: 'x',
       }),
     ).resolves.toBeNull()
-    expect(none).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(1)
   })
 
   test('skips jobs that are failed, oversized, unnamed or artifact-less', async () => {
     const zipped = archive('gl')
     const downloads: string[] = []
-    const request = vi.fn<typeof fetch>().mockImplementation(async (input) => {
-      const url = String(input)
-      if (url.includes('/pipelines?')) {
-        return new Response(
+    const base = await localServer((request, response) => {
+      if (request.url?.includes('/pipelines?'))
+        return response.end(
           JSON.stringify([
             { id: 3, status: 'failed' },
             { id: 2, status: 'success' },
           ]),
         )
-      }
-      if (url.includes('/jobs?')) {
-        return new Response(
+      if (request.url?.includes('/jobs?'))
+        return response.end(
           JSON.stringify([
             {
               artifacts_file: { filename: 'a' },
@@ -530,27 +521,25 @@ describe('GitLab CI provider', () => {
             },
           ]),
         )
-      }
-      downloads.push(url)
-      return new Response(zipped)
+      downloads.push(request.url ?? '')
+      response.end(Buffer.from(zipped))
     })
     const candidates = await loadFrom(
-      createGitLabCiArtifactProvider({ projectId: 9 }, request),
+      createGitLabCiArtifactProvider({
+        apiUrl: `${base}/api/v4`,
+        projectId: 9,
+      }),
       { fingerprint: 'gl' },
     )
-    expect(downloads).toEqual([
-      'https://gitlab.com/api/v4/projects/9/jobs/5/artifacts',
-    ])
+    expect(downloads).toEqual(['/api/v4/projects/9/jobs/5/artifacts'])
     expect(
       candidates?.map((candidate) => [candidate.id, candidate.group]),
     ).toEqual([[5, 2]])
   })
 })
 
-const listing = (artifacts: object[]) =>
-  new Response(JSON.stringify({ artifacts }))
-const item = (id: number, over: object = {}) => ({
-  archive_download_url: `https://dl.test/${id}`,
+const item = (base: string, id: number, over: object = {}) => ({
+  archive_download_url: `${base}/${id}`,
   created_at: `2026-07-${String(10 + id).padStart(2, '0')}T00:00:00Z`,
   expired: false,
   id,
@@ -561,43 +550,41 @@ const item = (id: number, over: object = {}) => ({
 })
 
 describe('GitHub Actions provider', () => {
-  const options = {
-    apiUrl: 'https://api.test/',
-    repository: 'o/r',
-    tokenEnv: 'TIACORE_TEST_TOKEN',
-  }
-
   test('filters, orders newest first and keeps only maxArtifacts before downloading', async () => {
     vi.stubEnv('GITHUB_RUN_ID', '30')
     const zipped = archive('gh')
     const downloads: string[] = []
-    const request = vi.fn<typeof fetch>().mockImplementation(async (input) => {
-      const url = String(input)
-      if (url.includes('/actions/artifacts')) {
-        return listing([
-          item(1),
-          item(2, { expired: true }),
-          item(3),
-          item(4, { size_in_bytes: 26 * 1024 * 1024 }),
-          item(5, { workflow_run: { head_branch: 'dev', id: 50 } }),
-          item(6),
-          item(7, { name: 'other' }),
-          item(8, { id: 'bad' }),
-          item(9),
-        ])
-      }
-      downloads.push(url)
-      return new Response(zipped)
+    let base = ''
+    base = await localServer((request, response) => {
+      if (request.url?.includes('/actions/artifacts'))
+        return response.end(
+          JSON.stringify({
+            artifacts: [
+              item(base, 1),
+              item(base, 2, { expired: true }),
+              item(base, 3),
+              item(base, 4, { size_in_bytes: 26 * 1024 * 1024 }),
+              item(base, 5, { workflow_run: { head_branch: 'dev', id: 50 } }),
+              item(base, 6),
+              item(base, 7, { name: 'other' }),
+              item(base, 8, { id: 'bad' }),
+              item(base, 9),
+            ],
+          }),
+        )
+      downloads.push(request.url ?? '')
+      response.end(Buffer.from(zipped))
     })
     const candidates = await loadFrom(
-      createGitHubActionsArtifactProvider(
-        { ...options, branch: 'main', maxArtifacts: 2 },
-        request,
-      ),
+      createGitHubActionsArtifactProvider({
+        apiUrl: base,
+        repository: 'o/r',
+        branch: 'main',
+        maxArtifacts: 2,
+      }),
       { fingerprint: 'gh' },
     )
-    // 3 is the current run (30) and is skipped; 9, 6 are the newest two.
-    expect(downloads).toEqual(['https://dl.test/9', 'https://dl.test/6'])
+    expect(downloads).toEqual(['/9', '/6'])
     expect(
       candidates?.map((candidate) => [candidate.id, candidate.group]),
     ).toEqual([
@@ -607,38 +594,40 @@ describe('GitHub Actions provider', () => {
   })
 
   test('sends no authorization without a token and the version headers always', async () => {
-    const headers: Array<Record<string, string>> = []
-    const request = vi
-      .fn<typeof fetch>()
-      .mockImplementation(async (_input, init) => {
-        headers.push(init?.headers as Record<string, string>)
-        return listing([])
-      })
-    await loadFrom(createGitHubActionsArtifactProvider(options, request), {
+    const headers: Array<
+      [string | undefined, string | undefined, string | undefined]
+    > = []
+    const base = await localServer((request, response) => {
+      headers.push([
+        request.headers.accept,
+        request.headers.authorization,
+        request.headers['x-github-api-version'] as string | undefined,
+      ])
+      response.end(JSON.stringify({ artifacts: [] }))
+    })
+    const options = {
+      apiUrl: base,
+      repository: 'o/r',
+      tokenEnv: 'TIACORE_TEST_TOKEN',
+    }
+    await loadFrom(createGitHubActionsArtifactProvider(options), {
       fingerprint: 'x',
     })
     vi.stubEnv('TIACORE_TEST_TOKEN', 'tkn')
-    await loadFrom(createGitHubActionsArtifactProvider(options, request), {
+    await loadFrom(createGitHubActionsArtifactProvider(options), {
       fingerprint: 'x',
     })
     expect(headers).toEqual([
-      {
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-      {
-        Accept: 'application/vnd.github+json',
-        Authorization: 'Bearer tkn',
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
+      ['application/vnd.github+json', undefined, '2022-11-28'],
+      ['application/vnd.github+json', 'Bearer tkn', '2022-11-28'],
     ])
   })
 
   test('lists by exact name, by pattern without a name filter, and by run', async () => {
     const urls: string[] = []
-    const request = vi.fn<typeof fetch>().mockImplementation(async (input) => {
-      urls.push(String(input))
-      return listing([])
+    const base = await localServer((request, response) => {
+      urls.push(request.url ?? '')
+      response.end(JSON.stringify({ artifacts: [] }))
     })
     for (const extra of [
       { artifactName: 'a b' },
@@ -646,76 +635,54 @@ describe('GitHub Actions provider', () => {
       { runId: 99 },
     ]) {
       await loadFrom(
-        createGitHubActionsArtifactProvider({ ...options, ...extra }, request),
-        {
-          fingerprint: 'x',
-        },
+        createGitHubActionsArtifactProvider({
+          apiUrl: base,
+          repository: 'o/r',
+          ...extra,
+        }),
+        { fingerprint: 'x' },
       )
     }
     expect(urls).toEqual([
-      'https://api.test/repos/o/r/actions/artifacts?name=a%20b&per_page=100',
-      'https://api.test/repos/o/r/actions/artifacts?per_page=100',
-      'https://api.test/repos/o/r/actions/runs/99/artifacts?name=tiacore&per_page=100&direction=desc',
+      '/repos/o/r/actions/artifacts?name=a%20b&per_page=100',
+      '/repos/o/r/actions/artifacts?per_page=100',
+      '/repos/o/r/actions/runs/99/artifacts?name=tiacore&per_page=100&direction=desc',
     ])
   })
 
   test('uses GITHUB_REPOSITORY and refuses a malformed repository without a request', async () => {
     vi.stubEnv('GITHUB_REPOSITORY', 'env/repo')
-    const request = vi.fn<typeof fetch>().mockResolvedValue(listing([]))
-    await loadFrom(
-      createGitHubActionsArtifactProvider(
-        { apiUrl: 'https://api.test' },
-        request,
-      ),
-      { fingerprint: 'x' },
-    )
-    expect(String(request.mock.calls[0]?.[0])).toContain('/repos/env/repo/')
-    const untouched = vi.fn<typeof fetch>()
+    const urls: string[] = []
+    const base = await localServer((request, response) => {
+      urls.push(request.url ?? '')
+      response.end(JSON.stringify({ artifacts: [] }))
+    })
+    await loadFrom(createGitHubActionsArtifactProvider({ apiUrl: base }), {
+      fingerprint: 'x',
+    })
+    expect(urls[0]).toContain('/repos/env/repo/')
     for (const repository of ['norepo', 'a/b/c', 'a /b']) {
       await expect(
         loadFrom(
-          createGitHubActionsArtifactProvider({ repository }, untouched),
+          createGitHubActionsArtifactProvider({ apiUrl: base, repository }),
           { fingerprint: 'x' },
         ),
       ).resolves.toBeNull()
     }
-    expect(untouched).not.toHaveBeenCalled()
-  })
-
-  test('a request that never answers fails at its deadline instead of hanging', async () => {
-    vi.useFakeTimers()
-    try {
-      const request = vi.fn<typeof fetch>().mockImplementation(
-        (_input, init) =>
-          new Promise((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () =>
-              reject(new Error('aborted')),
-            )
-          }),
-      )
-      const settled = loadFrom(
-        createGitHubActionsArtifactProvider(options, request),
-        { fingerprint: 'x' },
-      ).then(
-        () => 'resolved',
-        (error: Error) => error.message,
-      )
-      await vi.advanceTimersByTimeAsync(61_000)
-      await expect(settled).resolves.toBe('TIA artifact request timed out')
-    } finally {
-      vi.useRealTimers()
-    }
+    expect(urls).toHaveLength(1)
   })
 
   test('a failing request carries a fixed message and no credential', async () => {
     vi.stubEnv('TIACORE_TEST_TOKEN', 'very-secret-token')
-    const request = vi
-      .fn<typeof fetch>()
-      .mockRejectedValue(
-        new Error('connect ECONNREFUSED Bearer very-secret-token'),
-      )
+    const base = await localServer((_request, response) =>
+      response.socket?.destroy(),
+    )
     const failure = await loadFrom(
-      createGitHubActionsArtifactProvider(options, request),
+      createGitHubActionsArtifactProvider({
+        apiUrl: base,
+        repository: 'o/r',
+        tokenEnv: 'TIACORE_TEST_TOKEN',
+      }),
       { fingerprint: 'x' },
     ).catch((error: unknown) => error)
     expect(
@@ -805,6 +772,9 @@ describe('filesystem provider', () => {
 
   test('restores partition fragments of one group and refuses to mix groups', async () => {
     const root = temporaryRoot()
+    init(root)
+    commit(root, 'abc')
+    vcs(root, 'tag', 'abc')
     const zip = (name: string, value: ReturnType<typeof fragment>) =>
       writeFileSync(
         join(root, name),

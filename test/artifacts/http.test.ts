@@ -5,12 +5,16 @@ import {
   type ServerResponse,
 } from 'node:http'
 
-import * as Effect from 'effect/Effect'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { createGitLabCiArtifactProvider } from '../../src/engine/artifacts/gitlab-ci.ts'
-import { getBytes } from '../../src/engine/artifacts/http.ts'
-import { archive, cacheDirectory, readStored, restore } from './support.ts'
+import {
+  archive,
+  cacheDirectory,
+  createGitLabCiArtifactProvider,
+  getBytes,
+  readStored,
+  restore,
+} from './provider-fixture.ts'
 
 // Redirects, followed with the real fetch between real servers. A redirect to
 // another origin must not carry the caller's headers: fetch strips only
@@ -48,8 +52,7 @@ afterEach(async () => {
 
 const token = { 'JOB-TOKEN': 'job-secret' }
 
-const get = (url: string, request: typeof fetch = globalThis.fetch) =>
-  Effect.runPromise(getBytes(request, url, token, 1024 * 1024))
+const get = (url: string) => getBytes(url, token, 1024 * 1024)
 
 const text = (bytes: Uint8Array | null) =>
   bytes === null ? null : new TextDecoder().decode(bytes)
@@ -173,35 +176,21 @@ describe('following redirects', () => {
   })
 
   test('one deadline covers every hop', async () => {
-    vi.useFakeTimers()
-    try {
-      const request = vi
-        .fn<typeof fetch>()
-        .mockResolvedValueOnce(
-          new Response(null, {
-            headers: { location: 'https://storage.test/object' },
-            status: 302,
-          }),
-        )
-        .mockImplementation(
-          (_input, init) =>
-            new Promise((_resolve, reject) => {
-              init?.signal?.addEventListener('abort', () =>
-                reject(new Error('aborted')),
-              )
-            }),
-        )
-      const settled = get('https://api.test/artifacts', request).then(
-        () => 'resolved',
-        (error: Error) => error.message,
-      )
-      await vi.advanceTimersByTimeAsync(61_000)
-      await expect(settled).resolves.toBe('TIA artifact request timed out')
-      expect(request).toHaveBeenCalledTimes(2)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
+    const hops: string[] = []
+    const api = await localServer((request, response) => {
+      hops.push(request.url ?? '')
+      if (request.url === '/start') {
+        setTimeout(() => moved(response, '/stalled'), 30_000)
+      }
+    })
+    const started = Date.now()
+    await expect(get(`${api}/start`)).rejects.toThrow(
+      'TIA artifact request timed out',
+    )
+    expect(Date.now() - started).toBeGreaterThanOrEqual(55_000)
+    expect(Date.now() - started).toBeLessThan(68_000)
+    expect(hops).toEqual(['/start', '/stalled'])
+  }, 70_000)
 })
 
 describe('GitLab CI artifacts behind a redirect', () => {
