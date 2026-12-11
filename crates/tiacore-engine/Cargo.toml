@@ -1,0 +1,31 @@
+[package]
+name = "tiacore-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Runtime planning, baselines, coverage, and runner parsers for tiacore"
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+fancy-regex = "0.18"
+indexmap = "2"
+percent-encoding = "2"
+quick-xml = "0.39"
+regex = "1"
+ryu-js = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+sha2 = "0.11"
+tempfile = "3"
+tiacore-artifacts = { path = "../tiacore-artifacts" }
+tiacore-core = { path = "../tiacore-core" }
+tiacore-scalar = { path = "../tiacore-scalar" }
+tiacore-store = { path = "../tiacore-store" }
+tiacore-wire = { path = "../tiacore-wire" }
+url = "2"
+
+[lints]
+workspace = true
