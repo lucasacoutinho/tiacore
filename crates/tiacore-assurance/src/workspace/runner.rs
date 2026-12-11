@@ -120,15 +120,7 @@ impl TiaWorkspaceRunner {
     }
 
     pub fn run(&self) -> Result<TiaWorkspaceResult, TiaError> {
-        self.run_with(|lane, cwd| {
-            let environment = lane
-                .environment
-                .iter()
-                .map(|(key, value)| (key.clone(), value.as_deref().map(Into::into)))
-                .collect();
-            let status = process::terminal(&lane.command, &lane.arguments, cwd, &environment)?;
-            Ok(json!({ "status": status }))
-        })
+        self.run_with(run_command_lane)
     }
 
     /// Uses a caller-provided executor. A false `success` or nonzero `status` fails a lane.
@@ -220,6 +212,17 @@ impl TiaWorkspaceRunner {
         let success = lanes.iter().all(|lane| lane.status == LaneStatus::Passed);
         Ok(TiaWorkspaceResult { lanes, success })
     }
+}
+
+/// Executes a configured command lane with inherited terminal output.
+pub fn run_command_lane(lane: &TiaWorkspaceLane, cwd: &Path) -> Result<Value, TiaError> {
+    let environment = lane
+        .environment
+        .iter()
+        .map(|(key, value)| (key.clone(), value.as_deref().map(Into::into)))
+        .collect();
+    let status = process::terminal(&lane.command, &lane.arguments, cwd, &environment)?;
+    Ok(json!({ "status": status }))
 }
 
 fn lane_result(

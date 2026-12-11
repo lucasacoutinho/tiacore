@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { SourceMap } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { TraceMap, originalPositionFor } from '@jridgewell/trace-mapping'
 import { describe, expect, test } from 'vitest'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
@@ -14,18 +14,13 @@ function distFiles(suffix: string): string[] {
     .map((entry) => join(entry.parentPath, entry.name))
 }
 
-function traceMap(script: string): TraceMap {
-  const map = `${script}.map`
-  return new TraceMap(readFileSync(map, 'utf8'), pathToFileURL(map).href)
-}
-
-/** The 1-based line and 0-based column of the first `needle` in `text`. */
+/** The zero-based line and column of the first `needle` in `text`. */
 function positionOf(
   text: string,
   needle: string,
 ): { column: number; line: number } {
   const lines = text.slice(0, text.indexOf(needle)).split('\n')
-  return { column: lines.at(-1)?.length ?? 0, line: lines.length }
+  return { column: lines.at(-1)?.length ?? 0, line: lines.length - 1 }
 }
 
 describe('built source maps', () => {
@@ -36,14 +31,17 @@ describe('built source maps', () => {
     expect(code.startsWith('#!/usr/bin/env node\n')).toBe(true)
     expect(statSync(cli).mode & 0o111).toBe(0o111)
 
-    const original = originalPositionFor(
-      traceMap(cli),
-      positionOf(code, '"--version"'),
+    const map = `${cli}.map`
+    const mapping = new SourceMap(JSON.parse(readFileSync(map, 'utf8')))
+    const generated = positionOf(code, '"--version"')
+    const original = mapping.findEntry(generated.line, generated.column)
+    if (!('originalSource' in original)) throw new Error('Missing CLI mapping')
+    expect(new URL(original.originalSource, pathToFileURL(map)).href).toBe(
+      pathToFileURL(source).href,
     )
-    expect(original.source).toBe(pathToFileURL(source).href)
     const line =
-      readFileSync(source, 'utf8').split('\n')[(original.line ?? 0) - 1] ?? ''
-    expect(line.slice(original.column ?? 0)).toMatch(/^'--version'/u)
+      readFileSync(source, 'utf8').split('\n')[original.originalLine] ?? ''
+    expect(line.slice(original.originalColumn)).toMatch(/^'--version'/u)
   })
 
   // The package ships dist/ but not src/: a declaration map or embedded

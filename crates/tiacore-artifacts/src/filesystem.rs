@@ -24,9 +24,9 @@ pub struct TiaFilesystemArtifactOptions {
     pub paths: Option<Vec<PathBuf>>,
 }
 
-pub struct FilesystemArtifactProvider<'a> {
+pub struct FilesystemArtifactProvider<'a, S: GraphStore + ?Sized = dyn GraphStore + 'a> {
     pub options: TiaFilesystemArtifactOptions,
-    pub store: &'a dyn GraphStore,
+    pub store: &'a S,
 }
 
 fn collect_files(path: PathBuf, files: &mut Vec<PathBuf>) {
@@ -59,7 +59,7 @@ fn is_zip(path: &Path) -> bool {
         .is_some_and(|name| name.ends_with(".zip"))
 }
 
-impl ArtifactProvider for FilesystemArtifactProvider<'_> {
+impl<S: GraphStore + ?Sized> ArtifactProvider for FilesystemArtifactProvider<'_, S> {
     fn name(&self) -> &str {
         "filesystem artifacts"
     }
@@ -85,7 +85,7 @@ impl ArtifactProvider for FilesystemArtifactProvider<'_> {
     }
 }
 
-impl FilesystemArtifactProvider<'_> {
+impl<S: GraphStore + ?Sized> FilesystemArtifactProvider<'_, S> {
     fn candidate_at(
         &self,
         path: &Path,

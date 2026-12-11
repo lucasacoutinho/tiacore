@@ -1,12 +1,11 @@
+import { type RunPlan } from '../../core/runtime.ts'
 import {
   isModuleFailureId,
   moduleFailureId,
   moduleFailureResult,
-  type RunPlan,
-} from '../../core/runtime.ts'
-import { byCodeUnit } from '../../core/canonical.ts'
-import type { TiaObservation } from '../../engine/core.ts'
-import { inheritedEnvironment } from '../../engine/process.ts'
+} from '../shared/module-failure.ts'
+import type { TiaObservation } from '../../core/core-options.ts'
+import { inheritedEnvironment } from './process.ts'
 
 /** Groups values by key, keeping first-seen key order and value order. */
 export function groupBy<T, K>(
@@ -76,7 +75,7 @@ export function fullyExecutedFiles(
       if (result !== undefined) files.add(result.file)
     }
   }
-  return [...files].sort(byCodeUnit)
+  return [...files].sort()
 }
 
 /** An observation from a runner-reported case plus the files it depended on. */
@@ -93,7 +92,7 @@ export function observationOf(
   return {
     ...(testCase.duration === undefined ? {} : { duration: testCase.duration }),
     file: testCase.file,
-    files: [...new Set(files)].sort(byCodeUnit),
+    files: [...new Set(files)].sort(),
     fullName: testCase.fullName,
     id: testCase.id,
     state: testCase.state,

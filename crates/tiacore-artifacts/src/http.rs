@@ -126,7 +126,7 @@ fn remaining(deadline: Instant) -> Result<Duration, TiaError> {
 /// Follows redirects with a shared deadline. Once a hop leaves the initial
 /// origin, all later hops omit caller headers.
 pub fn get_bytes(
-    client: &dyn HttpClient,
+    client: &(impl HttpClient + ?Sized),
     url: &str,
     headers: &Headers,
     maximum_bytes: u64,
@@ -214,7 +214,7 @@ fn read_bounded_response(
 }
 
 pub fn get_json(
-    client: &dyn HttpClient,
+    client: &(impl HttpClient + ?Sized),
     url: &str,
     headers: &Headers,
     maximum_bytes: u64,

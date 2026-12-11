@@ -21,12 +21,12 @@ pub struct TiaHttpManifestOptions {
     pub url: String,
 }
 
-pub struct HttpManifestArtifactProvider<'a> {
+pub struct HttpManifestArtifactProvider<'a, C: HttpClient + ?Sized = dyn HttpClient + 'a> {
     pub options: TiaHttpManifestOptions,
-    pub client: &'a dyn HttpClient,
+    pub client: &'a C,
 }
 
-impl ArtifactProvider for HttpManifestArtifactProvider<'_> {
+impl<C: HttpClient + ?Sized> ArtifactProvider for HttpManifestArtifactProvider<'_, C> {
     fn name(&self) -> &str {
         self.options
             .name
@@ -43,7 +43,7 @@ impl ArtifactProvider for HttpManifestArtifactProvider<'_> {
     }
 }
 
-impl HttpManifestArtifactProvider<'_> {
+impl<C: HttpClient + ?Sized> HttpManifestArtifactProvider<'_, C> {
     fn load_with_token(
         &self,
         context: ArtifactProviderContext<'_>,

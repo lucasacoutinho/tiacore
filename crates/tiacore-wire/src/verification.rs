@@ -246,7 +246,7 @@ pub struct TiaVerificationOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub environment: Option<BTreeMap<String, String>>,
+    pub environment: Option<BTreeMap<String, Option<String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_artifacts: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

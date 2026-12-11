@@ -11,7 +11,7 @@ export type {
   TiaCoverageThresholds,
   TiaCoverageThresholdValues,
   TiaCoverageWatermarks,
-} from '../engine/coverage/types.ts'
+} from '../core/coverage.ts'
 export type {
   TiaDatabaseEdgeOptions,
   TiaFrameworkEdgeAdapter,
@@ -20,7 +20,7 @@ export type {
   TiaSubprocessEdgeMapping,
   TiaSubprocessEdgeOptions,
   TiaViewEdgeOptions,
-} from '../engine/edges/types.ts'
+} from '../core/framework.ts'
 export type {
   TiaReplayAdapter,
   TiaReplayCompleteEvent,

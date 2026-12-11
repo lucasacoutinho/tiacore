@@ -83,10 +83,10 @@ pub struct ReplayComplete<'a> {
     pub coverage_report_directory: Option<&'a str>,
 }
 
-fn notify(
-    adapters: &[impl AsRef<dyn ReplayAdapter>],
+fn notify<T: ReplayAdapter + ?Sized>(
+    adapters: &[impl AsRef<T>],
     name: &str,
-    call: impl Fn(&dyn ReplayAdapter) -> Result<(), String>,
+    call: impl Fn(&T) -> Result<(), String>,
     warn: &impl Fn(String),
 ) {
     for adapter in adapters {
@@ -96,8 +96,8 @@ fn notify(
     }
 }
 
-pub fn notify_run_start(
-    adapters: &[impl AsRef<dyn ReplayAdapter>],
+pub fn notify_run_start<T: ReplayAdapter + ?Sized>(
+    adapters: &[impl AsRef<T>],
     plan: &RunPlan,
     warn: impl Fn(String),
 ) {
@@ -117,8 +117,8 @@ pub fn notify_run_start(
     }
 }
 
-pub fn notify_run_complete(
-    adapters: &[impl AsRef<dyn ReplayAdapter>],
+pub fn notify_run_complete<T: ReplayAdapter + ?Sized>(
+    adapters: &[impl AsRef<T>],
     event: &ReplayComplete<'_>,
     warn: impl Fn(String),
 ) {

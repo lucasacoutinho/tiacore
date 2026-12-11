@@ -87,7 +87,7 @@ pub fn verify_with(
             .environment
             .iter()
             .flatten()
-            .map(|(key, value)| (key.clone(), Some(OsString::from(value))))
+            .map(|(key, value)| (key.clone(), value.as_deref().map(OsString::from)))
             .collect();
         environment.extend([
             (

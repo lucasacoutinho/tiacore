@@ -1,7 +1,15 @@
-use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, LazyLock},
+};
 
 use chrono::DateTime;
-use napi::{bindgen_prelude::Buffer, Env, Result, Unknown};
+use napi::{
+    bindgen_prelude::{block_on, Buffer, Promise},
+    threadsafe_function::ThreadsafeFunction,
+    Env, Result, Status, Unknown,
+};
 use napi_derive::napi;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,6 +26,7 @@ use tiacore_artifacts::{
         self, ArtifactProvider, ArtifactProviderContext, RestoreArtifactsInput,
         TiaArtifactCandidate,
     },
+    sink::{self, ArtifactSink, ArtifactSinkInput, ArtifactSinkResult},
     trust::{self, TiaArtifactSigningOptions, TiaArtifactTrustPolicy, VerifyArtifactInput},
 };
 use tiacore_engine::baseline::LiveBaselines;
@@ -31,8 +40,8 @@ use tiacore_wire::{
 };
 
 use crate::{
-    core::decode_retention, decode, encode, encode_optional, encode_optional_js, invalid,
-    json_to_js, native_error, store::FILE_STORE,
+    blocking, call_json, core::decode_retention, decode, encode, encode_optional,
+    encode_optional_js, invalid, json_to_js, native_error, store::FILE_STORE, JsonCallback,
 };
 
 pub(crate) static HTTP_CLIENT: LazyLock<UreqHttpClient> = LazyLock::new(UreqHttpClient::default);
@@ -218,43 +227,150 @@ struct PublishInput {
     sink: Option<Value>,
 }
 
+impl PublishInput {
+    fn into_options(
+        self,
+        sink: Option<&dyn ArtifactSink>,
+    ) -> Result<TiaArtifactPublisherOptions<'_>> {
+        if self.sink.is_some() {
+            return Err(invalid(
+                "native artifact publication requires a filesystem sink",
+            ));
+        }
+        Ok(TiaArtifactPublisherOptions {
+            artifact_id: self.artifact_id,
+            cache_dir: self.cache_dir,
+            filesystem: TiaFilesystemArtifactSinkOptions {
+                base_url: self.filesystem.base_url,
+                directory: self.filesystem.directory,
+                retention: decode_retention(&self.filesystem.retention)?,
+            },
+            group: self.group,
+            parents: self.parents,
+            producer: self.producer,
+            require_coverage: self.require_coverage,
+            root: self.root,
+            run_id: self.run_id,
+            runner: self.runner,
+            sink,
+            signing: TiaArtifactSigningOptions {
+                key_id: self.signing.key_id,
+                private_key: self.signing.private_key,
+                expires_in_seconds: self.signing.expires_in_seconds,
+            },
+        })
+    }
+}
+
+type SinkCallback =
+    ThreadsafeFunction<(Buffer, Value), Promise<Value>, (Buffer, Value), Status, false>;
+
+struct CallbackSink {
+    name: String,
+    callback: SinkCallback,
+}
+
+#[derive(Deserialize)]
+struct SinkResult {
+    url: String,
+    id: Option<TiaArtifactId>,
+}
+
+impl ArtifactSink for CallbackSink {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn put(
+        &self,
+        input: ArtifactSinkInput<'_>,
+    ) -> std::result::Result<ArtifactSinkResult, TiaError> {
+        let value = json!({
+            "key": input.key, "contentType": input.content_type, "sha256": input.sha256,
+        });
+        let result = block_on(async {
+            self.callback
+                .call_async((Buffer::from(input.body.to_vec()), value))
+                .await?
+                .await
+        })
+        .map_err(|error| TiaError::Io {
+            message: error.reason,
+        })?;
+        let result: SinkResult = serde_json::from_value(result).map_err(|_| {
+            TiaError::Invalid("TIA artifact sink returned an invalid id or url".into())
+        })?;
+        Ok(ArtifactSinkResult {
+            id: result.id,
+            url: result.url,
+        })
+    }
+}
+
+#[napi]
+pub fn validate_publisher(options: Value) -> Result<()> {
+    let options =
+        decode::<PublishInput>(options, "artifact publisher options")?.into_options(None)?;
+    if let Some(problem) = publish::options_problem(&options) {
+        return Err(invalid(problem));
+    }
+    Ok(())
+}
+
 #[napi]
 pub fn publish_graph(options: Value, promoted: bool) -> Result<Value> {
-    let options: PublishInput = decode(options, "artifact publisher options")?;
-    if options.sink.is_some() {
-        return Err(invalid(
-            "native artifact publication requires a filesystem sink",
-        ));
-    }
-    encode(
-        publish::publish_graph(
-            &TiaArtifactPublisherOptions {
-                artifact_id: options.artifact_id,
-                cache_dir: options.cache_dir,
-                filesystem: TiaFilesystemArtifactSinkOptions {
-                    base_url: options.filesystem.base_url,
-                    directory: options.filesystem.directory,
-                    retention: decode_retention(&options.filesystem.retention)?,
-                },
-                group: options.group,
-                parents: options.parents,
-                producer: options.producer,
-                require_coverage: options.require_coverage,
-                root: options.root,
-                run_id: options.run_id,
-                runner: options.runner,
-                sink: None,
-                signing: TiaArtifactSigningOptions {
-                    key_id: options.signing.key_id,
-                    private_key: options.signing.private_key,
-                    expires_in_seconds: options.signing.expires_in_seconds,
-                },
+    let options =
+        decode::<PublishInput>(options, "artifact publisher options")?.into_options(None)?;
+    encode(publish::publish_graph(&options, promoted, &*FILE_STORE).map_err(native_error)?)
+}
+
+#[napi]
+pub async fn publish_graph_async(
+    options: Value,
+    promoted: bool,
+    name: Option<String>,
+    callback: Option<SinkCallback>,
+) -> Result<Value> {
+    blocking(move || {
+        let sink = callback.map(|callback| CallbackSink {
+            name: name.unwrap_or_default(),
+            callback,
+        });
+        let options = decode::<PublishInput>(options, "artifact publisher options")?
+            .into_options(sink.as_ref().map(|sink| sink as &dyn ArtifactSink))?;
+        encode(publish::publish_graph(&options, promoted, &*FILE_STORE).map_err(native_error)?)
+    })
+    .await
+}
+
+#[napi]
+pub async fn put_filesystem_artifact(
+    options: Value,
+    root: String,
+    body: Buffer,
+    key: String,
+    content_type: String,
+    sha256: String,
+) -> Result<Value> {
+    blocking(move || {
+        let options: FilesystemSinkInput = decode(options, "artifact filesystem options")?;
+        let directory =
+            PathBuf::from(root).join(options.directory.unwrap_or_else(|| ".tia-artifacts".into()));
+        let result = sink::put_to_directory(
+            &directory,
+            options.base_url.as_deref(),
+            ArtifactSinkInput {
+                body: &body,
+                content_type: &content_type,
+                key: &key,
+                sha256: &sha256,
             },
-            promoted,
-            &*FILE_STORE,
+            decode_retention(&options.retention)?,
         )
-        .map_err(native_error)?,
-    )
+        .map_err(native_error)?;
+        Ok(json!({ "url": result.url }))
+    })
+    .await
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -318,6 +434,11 @@ pub(crate) struct CandidateSource {
 #[serde(untagged)]
 pub(crate) enum SourceInput {
     Builtin(BuiltinSource),
+    Callback {
+        name: String,
+        #[serde(rename = "callbackIndex")]
+        callback_index: usize,
+    },
     Custom(CandidateSource),
     Candidates(Vec<Value>),
 }
@@ -336,6 +457,7 @@ impl TryFrom<Value> for SourcesInput {
                     entry.is_array()
                         || entry.get("provider").is_some()
                         || entry.get("candidates").is_some()
+                        || entry.get("callbackIndex").is_some()
                 };
                 if entries.iter().any(is_source) {
                     entries
@@ -403,14 +525,14 @@ impl ArtifactProvider for PreloadedProvider {
     }
 }
 
-fn preloaded(name: Option<String>, candidates: Vec<Value>) -> Box<dyn ArtifactProvider> {
+fn preloaded(name: Option<String>, candidates: Vec<Value>) -> Box<dyn ArtifactProvider + Send> {
     Box::new(PreloadedProvider {
         name: name.unwrap_or_else(|| "custom artifacts".into()),
         candidates,
     })
 }
 
-impl From<SourceInput> for Box<dyn ArtifactProvider> {
+impl From<SourceInput> for Box<dyn ArtifactProvider + Send> {
     fn from(source: SourceInput) -> Self {
         match source {
             SourceInput::Builtin(BuiltinSource::Filesystem { group, paths }) => {
@@ -482,14 +604,76 @@ impl From<SourceInput> for Box<dyn ArtifactProvider> {
                 },
                 client: &*HTTP_CLIENT,
             }),
+            SourceInput::Callback { name, .. } => preloaded(Some(name), Vec::new()),
             SourceInput::Custom(source) => preloaded(source.name, source.candidates),
             SourceInput::Candidates(candidates) => preloaded(None, candidates),
         }
     }
 }
 
+struct CallbackProvider {
+    name: String,
+    index: usize,
+    callback: Arc<JsonCallback>,
+}
+
+impl ArtifactProvider for CallbackProvider {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn load(
+        &self,
+        context: ArtifactProviderContext<'_>,
+    ) -> std::result::Result<Vec<TiaArtifactCandidate>, TiaError> {
+        let candidates = call_json(
+            &self.callback,
+            json!({
+                "index": self.index,
+                "context": {
+                    "fingerprint": context.fingerprint,
+                    "root": context.root,
+                    "runner": context.runner,
+                },
+            }),
+        )?;
+        Ok(candidates
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| CandidateInput::deserialize(value).ok()?.into_candidate())
+            .collect())
+    }
+}
+
 impl SourcesInput {
-    pub(crate) fn into_providers(self) -> Vec<Box<dyn ArtifactProvider>> {
+    pub(crate) fn with_callback(
+        self,
+        callback: Option<JsonCallback>,
+    ) -> Result<Vec<Box<dyn ArtifactProvider + Send>>> {
+        let callback = callback.map(Arc::new);
+        self.0
+            .into_iter()
+            .map(|source| match source {
+                SourceInput::Callback {
+                    name,
+                    callback_index,
+                } => {
+                    let callback = callback
+                        .as_ref()
+                        .ok_or_else(|| invalid("TIA artifact provider callback is required"))?;
+                    Ok(Box::new(CallbackProvider {
+                        name,
+                        index: callback_index,
+                        callback: Arc::clone(callback),
+                    }) as Box<dyn ArtifactProvider + Send>)
+                }
+                source => Ok(source.into()),
+            })
+            .collect()
+    }
+
+    pub(crate) fn into_providers(self) -> Vec<Box<dyn ArtifactProvider + Send>> {
         self.0.into_iter().map(Into::into).collect()
     }
 }
@@ -530,7 +714,10 @@ pub fn restore_graph_from_sources(input: Value) -> Result<Value> {
     if let Some(candidates) = input.candidates {
         providers.push(preloaded(None, candidates));
     }
-    let providers: Vec<_> = providers.iter().map(Box::as_ref).collect();
+    let providers: Vec<&dyn ArtifactProvider> = providers
+        .iter()
+        .map(|provider| provider.as_ref() as &dyn ArtifactProvider)
+        .collect();
     let trust = input.trust.map(Into::into);
     encode(
         restore::restore_graph(

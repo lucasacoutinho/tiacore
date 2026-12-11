@@ -6,4 +6,4 @@ export type {
   TiaWorkspaceOptions,
   TiaWorkspaceResult,
 } from '../core/workspace.ts'
-export { TiaWorkspaceRunner, tia } from '../assurance/workspace/runner.ts'
+export { TiaWorkspaceRunner, tia } from '../native/workspace.ts'

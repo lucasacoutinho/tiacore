@@ -19,14 +19,18 @@ use tiacore_assurance::{
         snapshot_read::{read_snapshot, MAX_SNAPSHOT_BYTES},
         TiaVerificationOptions, TiaVerificationReceipt,
     },
-    workspace::{TiaWorkspaceOptions, TiaWorkspaceResult, TiaWorkspaceRunner},
+    workspace::{
+        runner::run_command_lane, TiaWorkspaceOptions, TiaWorkspaceResult, TiaWorkspaceRunner,
+    },
 };
 use tiacore_wire::verification::{
     TiaPhaseSnapshot, TiaVerificationIssue, TiaVerificationIssueCode, TiaVerificationPhase,
     TiaVerificationPhases, TIA_VERIFICATION_RECEIPT_VERSION,
 };
 
-use crate::{blocking, decode, encode, invalid, io_error, json_to_js, native_error};
+use crate::{
+    blocking, call_json, decode, encode, invalid, io_error, json_to_js, native_error, JsonCallback,
+};
 
 #[derive(Deserialize)]
 struct SnapshotPair {
@@ -175,6 +179,13 @@ pub fn read_verification_snapshot_js(env: &Env, path: String) -> Result<Unknown<
 }
 
 #[napi]
+pub fn validate_verification(options: Value) -> Result<()> {
+    verify::TiaVerifier::new(decode(options, "verification options")?)
+        .map(|_| ())
+        .map_err(native_error)
+}
+
+#[napi]
 pub fn run_verification(options: Value) -> Result<Value> {
     let options: TiaVerificationOptions = decode(options, "verification options")?;
     encode(verify::verify(&options).map_err(native_error)?)
@@ -203,8 +214,18 @@ pub fn certify_adapter(options: Value) -> Result<Value> {
 }
 
 #[napi]
-pub async fn certify_adapter_async(options: Value) -> Result<Value> {
-    blocking(move || certify_adapter(options)).await
+pub async fn certify_adapter_async(
+    options: Value,
+    require_protocol_output: Option<bool>,
+) -> Result<Value> {
+    blocking(move || {
+        if require_protocol_output.unwrap_or(true) {
+            return certify_adapter(options);
+        }
+        let options = decode(options, "certification options")?;
+        encode(certify::execute::certify_process_outcomes(&options).map_err(native_error)?)
+    })
+    .await
 }
 
 #[napi]
@@ -257,8 +278,37 @@ pub fn run_workspace(options: Value) -> Result<Value> {
 }
 
 #[napi]
-pub async fn run_workspace_async(options: Value) -> Result<Value> {
-    blocking(move || run_workspace(options)).await
+pub async fn run_workspace_async(
+    options: Value,
+    callback_ids: Option<Vec<String>>,
+    callback: Option<JsonCallback>,
+) -> Result<Value> {
+    blocking(move || {
+        let Some(callback) = callback else {
+            return run_workspace(options);
+        };
+        let callback_ids = callback_ids.unwrap_or_default();
+        let options = decode(options, "workspace options")?;
+        let runner = TiaWorkspaceRunner::new(options).map_err(native_error)?;
+        encode(
+            runner
+                .run_with(|lane, cwd| {
+                    if callback_ids.contains(&lane.id) {
+                        call_json(&callback, Value::String(lane.id.clone()))
+                    } else {
+                        run_command_lane(lane, cwd)
+                    }
+                })
+                .map_err(native_error)?,
+        )
+    })
+    .await
+}
+
+#[napi]
+pub fn validate_workspace(options: Value) -> Result<()> {
+    TiaWorkspaceRunner::new(decode(options, "workspace options")?).map_err(native_error)?;
+    Ok(())
 }
 
 #[napi]

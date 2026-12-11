@@ -1,6 +1,6 @@
 import type { TiaReplayAdapter } from '../../core/replay.ts'
 import type { RunPlan, TiaRuntimeGraph } from '../../core/runtime.ts'
-import type { TiaObservation } from '../../engine/core.ts'
+import type { TiaObservation } from '../../core/core-options.ts'
 import type {
   TiaArtifactSource,
   TiaArtifactTrustPolicy,

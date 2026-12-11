@@ -22,6 +22,7 @@ pub struct CliIo<'a> {
     pub cwd: PathBuf,
     pub env: BTreeMap<OsString, OsString>,
     pub exit_code: i32,
+    pub silent_failure: bool,
     /// Runtime versions supplied by an embedding JavaScript host, when available.
     pub node_version: Option<String>,
     pub bun_version: Option<String>,
@@ -47,6 +48,7 @@ impl<'a> CliIo<'a> {
             cwd: cwd.into(),
             env: BTreeMap::new(),
             exit_code: 0,
+            silent_failure: false,
             node_version: None,
             bun_version: None,
             stdout_is_terminal: false,

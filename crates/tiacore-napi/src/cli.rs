@@ -37,6 +37,8 @@ impl CliOptions {
 #[serde(rename_all = "camelCase")]
 struct CliResult {
     exit_code: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    silent_failure: Option<bool>,
     stdout: String,
     stderr: String,
 }
@@ -83,10 +85,12 @@ pub fn run_cli(argv: Vec<String>, options: Option<Value>) -> Result<Value> {
     io.stdout_is_terminal = terminal;
     io.standalone = inherit_input;
     let exit_code = tiacore_cli::run_cli(argv, &mut io);
+    let silent_failure = io.silent_failure.then_some(true);
     io.stdout.flush().map_err(io_error)?;
     io.stderr.flush().map_err(io_error)?;
     encode(CliResult {
         exit_code,
+        silent_failure,
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
     })

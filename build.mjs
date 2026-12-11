@@ -33,7 +33,49 @@ const helperEntries = Object.fromEntries(
   ].map((file) => [file.replace(/^.*\//u, '').replace(/\.ts$/u, ''), file]),
 )
 
-rmSync('dist', { force: true, recursive: true })
+if (process.env.TIACORE_SKIP_NATIVE_BUILD !== '1') {
+  const native = spawnSync(
+    'npx',
+    [
+      'napi',
+      'build',
+      '--platform',
+      '--binary-only',
+      ...(process.env.TIACORE_NATIVE_PROFILE === 'debug' ? [] : ['--release']),
+      '--manifest-path',
+      'crates/tiacore-napi/Cargo.toml',
+      '--output-dir',
+      'dist/native',
+    ],
+    { stdio: 'inherit' },
+  )
+  if (native.error) throw native.error
+  if (native.status !== 0) process.exit(native.status ?? 1)
+  for (const generated of ['index.js', 'index.d.ts']) {
+    rmSync(join('dist/native', generated), { force: true })
+  }
+}
+
+for (const entry of [
+  'assurance',
+  'cli',
+  'core',
+  'engine',
+  'entries',
+  'evidence',
+  'host',
+  'probe',
+  'runners',
+  'wire',
+]) {
+  rmSync(join('dist', entry), { force: true, recursive: true })
+}
+mkdirSync('dist/native', { recursive: true })
+for (const entry of readdirSync('dist/native')) {
+  if (entry.endsWith('.d.ts') && entry !== 'index.d.ts') {
+    rmSync(join('dist/native', entry))
+  }
+}
 mkdirSync('.build', { recursive: true })
 
 // The local compiler, so a Git-dependency build does not depend on PATH.
@@ -54,6 +96,8 @@ const result = await build({
     ...Object.keys(manifest.peerDependencies ?? {}),
     ...builtinModules,
     'node:*',
+    '@lucasacoutinho/tiacore-*',
+    '*.node',
   ],
   format: 'esm',
   legalComments: 'external',

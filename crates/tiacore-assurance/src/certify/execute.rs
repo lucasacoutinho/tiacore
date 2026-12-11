@@ -202,6 +202,40 @@ pub fn run_certification(
     run_certification_with_catalog(options, &load_scenario_catalog(None)?)
 }
 
+/// Certifies the fixture process outcome for the JavaScript 1.x and 2.x API.
+pub fn certify_process_outcomes(
+    options: &TiaExecutableCertificationOptions,
+) -> Result<TiaAdapterCertificationReceipt, TiaError> {
+    let timeouts = options
+        .scenarios
+        .iter()
+        .map(timeout)
+        .collect::<Result<Vec<_>, _>>()?;
+    let root = std::path::absolute(options.root.as_deref().unwrap_or(".")).map_err(io_error)?;
+    let mut results = Vec::with_capacity(timeouts.len());
+    for (scenario, timeout) in options.scenarios.iter().zip(timeouts) {
+        let command = process::command(
+            &scenario.command,
+            scenario.arguments.as_deref().unwrap_or_default(),
+            &root.join(scenario.cwd.as_deref().unwrap_or(".")),
+            scenario
+                .environment
+                .iter()
+                .flatten()
+                .map(|(key, value)| (key, Some(value))),
+        );
+        let started = Instant::now();
+        let outcome = process::capture(command, timeout, MAX_OUTPUT_BYTES)
+            .map_err(|error| process::spawn_error(&scenario.command, error))?;
+        results.push(scenario_result(
+            scenario,
+            milliseconds(started.elapsed()),
+            outcome.passed(),
+        ));
+    }
+    Ok(receipt_of(options, results))
+}
+
 pub fn run_certification_with_catalog(
     options: &TiaExecutableCertificationOptions,
     catalog: &ScenarioCatalog,
@@ -244,7 +278,7 @@ pub fn run_certification_with_catalog(
         );
         let started = Instant::now();
         let outcome = process::capture(command, prepared.timeout, MAX_OUTPUT_BYTES)
-            .map_err(|error| io_error(format!("{}: {error}", scenario.command)))?;
+            .map_err(|error| process::spawn_error(&scenario.command, error))?;
         let duration = milliseconds(started.elapsed());
         let failure = if outcome.passed() {
             prepared

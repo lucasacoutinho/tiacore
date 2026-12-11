@@ -1,6 +1,5 @@
-import { describe, expect, it } from '@effect/vitest'
-import * as Arbitrary from 'effect/Arbitrary'
-import * as Schema from 'effect/Schema'
+import * as fc from 'fast-check'
+import { describe, expect, it } from 'vitest'
 
 import { installProbe } from '../../src/probe/index.ts'
 import {
@@ -13,30 +12,28 @@ import {
   World,
 } from '../support/coverage-world.ts'
 
-const increment = Arbitrary.schema(
-  Schema.Struct({
-    by: Schema.Int.check(Schema.isBetween({ maximum: 3, minimum: 1 })),
-    file: Schema.Int.check(Schema.isBetween({ maximum: 3, minimum: 0 })),
-    kind: Schema.Literals(['s', 'f', 'b']),
-    path: Schema.Int.check(Schema.isBetween({ maximum: 1, minimum: 0 })),
-    slot: Schema.Int.check(Schema.isBetween({ maximum: 3, minimum: 0 })),
-  }),
-)
-const incrementList = Arbitrary.array(increment, { maxLength: 6 })
+const increment = fc.record({
+  by: fc.integer({ min: 1, max: 3 }),
+  file: fc.integer({ min: 0, max: 3 }),
+  kind: fc.constantFrom('s', 'f', 'b'),
+  path: fc.integer({ min: 0, max: 1 }),
+  slot: fc.integer({ min: 0, max: 3 }),
+})
+const incrementList = fc.array(increment, { maxLength: 6 })
 
 /**
  * One step of a sequential module: some hits, then a gap or a test body. The
  * body is split around `late`, hits that work a finished test left running
  * advances (`Ev.leftover`): they never belong to the window they interrupt.
  */
-const step = Arbitrary.all({
+const step = fc.record({
   after: incrementList,
   before: incrementList,
   body: incrementList,
-  kind: Arbitrary.schema(Schema.Literals(['gap', 'test'])),
+  kind: fc.constantFrom('gap', 'test'),
   late: incrementList,
 })
-const trace = Arbitrary.array(step, { maxLength: 12 })
+const trace = fc.array(step, { maxLength: 12 })
 
 const hashes = (world: World): Map<string, string> =>
   new Map(Object.entries(world.coverage).map(([p, f]) => [p, f.hash]))
@@ -88,123 +85,125 @@ function reference(
 }
 
 describe('coverage ledger', () => {
-  it.prop(
-    'matches the Window.lean reference and conserves every increment',
-    [trace],
-    ([steps]) => {
-      const live = new World()
-      const probe = installProbe(() => live.coverage)
-      const ledgerTests: ReturnType<typeof probe.endTest>[] = []
+  it('matches the Window.lean reference and conserves every increment', () => {
+    fc.assert(
+      fc.property(trace, (steps) => {
+        const live = new World()
+        const probe = installProbe(() => live.coverage)
+        const ledgerTests: ReturnType<typeof probe.endTest>[] = []
 
-      // Drive the probe and the reference over the same world: the probe
-      // observes at the same boundaries the reference snapshots at.
-      const driven = reference(steps)
-      const sequence: (() => void)[] = []
-      steps.forEach((item, index) => {
-        sequence.push(() => {
-          apply(live, item.before)
-          if (item.kind === 'gap') {
-            apply(live, item.body)
-            probe.leftover('finished', () => apply(live, item.late))
-            apply(live, item.after)
-            probe.gap()
-          } else {
-            probe.beginTest(`t${index}`)
-            apply(live, item.body)
-            probe.leftover('finished', () => apply(live, item.late))
-            apply(live, item.after)
-            ledgerTests.push(probe.endTest(`t${index}`))
-          }
+        // Drive the probe and the reference over the same world: the probe
+        // observes at the same boundaries the reference snapshots at.
+        const driven = reference(steps)
+        const sequence: (() => void)[] = []
+        steps.forEach((item, index) => {
+          sequence.push(() => {
+            apply(live, item.before)
+            if (item.kind === 'gap') {
+              apply(live, item.body)
+              probe.leftover('finished', () => apply(live, item.late))
+              apply(live, item.after)
+              probe.gap()
+            } else {
+              probe.beginTest(`t${index}`)
+              apply(live, item.body)
+              probe.leftover('finished', () => apply(live, item.late))
+              apply(live, item.after)
+              ledgerTests.push(probe.endTest(`t${index}`))
+            }
+          })
         })
-      })
-      for (const run of sequence) run()
-      const expected = driven.run()
-      const module = probe.closeModule()
+        for (const run of sequence) run()
+        const expected = driven.run()
+        const module = probe.closeModule()
 
-      // Per-window attribution (body_window, window_split_by_leftover): each
-      // test sees its own steps, not the leftover work that ran inside it.
-      const expectedTests = expected.tests.map((delta) =>
-        formatDelta(delta, hashes(expected.world)),
-      )
-      expect(ledgerTests.map((window) => window.coverage)).toEqual(
-        expectedTests,
-      )
-      ledgerTests.forEach((window, index) => {
-        expect(window.files).toEqual(
-          Object.keys(expectedTests[index] ?? {}).sort(),
+        // Per-window attribution (body_window, window_split_by_leftover): each
+        // test sees its own steps, not the leftover work that ran inside it.
+        const expectedTests = expected.tests.map((delta) =>
+          formatDelta(delta, hashes(expected.world)),
         )
-      })
-
-      // The collection window is everything that was not a test body.
-      expect(module.collectionCoverage).toEqual(
-        formatDelta(expected.collection, hashes(expected.world)),
-      )
-
-      // conservation: collection + sum of test deltas = the whole delta.
-      const total: Dense = new Map()
-      addInto(total, denseOf(module.collectionCoverage))
-      for (const window of ledgerTests) addInto(total, denseOf(window.coverage))
-      const whole = deltaOf(expected.start, expected.final)
-      expect(new Map([...total].filter(([, count]) => count > 0))).toEqual(
-        whole,
-      )
-      expect(module.concurrent).toBe(false)
-      expect(module.files).toEqual(
-        Object.keys(formatDelta(whole, hashes(expected.world))).sort(),
-      )
-    },
-    { arbitrary: { runs: 400 } },
-  )
-
-  it.prop(
-    'gives overlapping tests every counter advanced while they were open',
-    [
-      Arbitrary.array(
-        Arbitrary.all({
-          close: Arbitrary.schema(Schema.Boolean),
-          hits: incrementList,
-          open: Arbitrary.schema(Schema.Boolean),
-        }),
-        { maxLength: 14 },
-      ),
-    ],
-    ([steps]) => {
-      const live = new World()
-      const probe = installProbe(() => live.coverage)
-      const opened = new Map<string, Dense>()
-      let next = 0
-      const ids: string[] = []
-
-      for (const item of steps) {
-        if (item.open) {
-          const id = `t${next++}`
-          probe.beginTest(id, true)
-          opened.set(id, live.dense())
-          ids.push(id)
-        }
-        apply(live, item.hits)
-        if (item.close && ids.length > 0) {
-          const id = ids.shift() ?? ''
-          const window = probe.endTest(id)
-          const before = opened.get(id) ?? new Map()
-          opened.delete(id)
-          expect(denseOf(window.coverage)).toEqual(
-            deltaOf(before, live.dense()),
+        expect(ledgerTests.map((window) => window.coverage)).toEqual(
+          expectedTests,
+        )
+        ledgerTests.forEach((window, index) => {
+          expect(window.files).toEqual(
+            Object.keys(expectedTests[index] ?? {}).sort(),
           )
-        }
-      }
-      for (const id of ids) probe.endTest(id)
-      const module = probe.closeModule()
-      const everything = deltaOf(new Map(), live.dense())
-      expect(denseOf(module.collectionCoverage)).toEqual(everything)
-      expect(module.collectionFiles).toEqual(module.files)
-      expect(module.files).toEqual(
-        Object.keys(formatDelta(everything, hashes(live))).sort(),
-      )
-      expect(module.concurrent).toBe(steps.some((item) => item.open))
-    },
-    { arbitrary: { runs: 300 } },
-  )
+        })
+
+        // The collection window is everything that was not a test body.
+        expect(module.collectionCoverage).toEqual(
+          formatDelta(expected.collection, hashes(expected.world)),
+        )
+
+        // conservation: collection + sum of test deltas = the whole delta.
+        const total: Dense = new Map()
+        addInto(total, denseOf(module.collectionCoverage))
+        for (const window of ledgerTests)
+          addInto(total, denseOf(window.coverage))
+        const whole = deltaOf(expected.start, expected.final)
+        expect(new Map([...total].filter(([, count]) => count > 0))).toEqual(
+          whole,
+        )
+        expect(module.concurrent).toBe(false)
+        expect(module.files).toEqual(
+          Object.keys(formatDelta(whole, hashes(expected.world))).sort(),
+        )
+      }),
+      { numRuns: 400 },
+    )
+  })
+
+  it('gives overlapping tests every counter advanced while they were open', () => {
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.record({
+            close: fc.boolean(),
+            hits: incrementList,
+            open: fc.boolean(),
+          }),
+          { maxLength: 14 },
+        ),
+        (steps) => {
+          const live = new World()
+          const probe = installProbe(() => live.coverage)
+          const opened = new Map<string, Dense>()
+          let next = 0
+          const ids: string[] = []
+
+          for (const item of steps) {
+            if (item.open) {
+              const id = `t${next++}`
+              probe.beginTest(id, true)
+              opened.set(id, live.dense())
+              ids.push(id)
+            }
+            apply(live, item.hits)
+            if (item.close && ids.length > 0) {
+              const id = ids.shift() ?? ''
+              const window = probe.endTest(id)
+              const before = opened.get(id) ?? new Map()
+              opened.delete(id)
+              expect(denseOf(window.coverage)).toEqual(
+                deltaOf(before, live.dense()),
+              )
+            }
+          }
+          for (const id of ids) probe.endTest(id)
+          const module = probe.closeModule()
+          const everything = deltaOf(new Map(), live.dense())
+          expect(denseOf(module.collectionCoverage)).toEqual(everything)
+          expect(module.collectionFiles).toEqual(module.files)
+          expect(module.files).toEqual(
+            Object.keys(formatDelta(everything, hashes(live))).sort(),
+          )
+          expect(module.concurrent).toBe(steps.some((item) => item.open))
+        },
+      ),
+      { numRuns: 300 },
+    )
+  })
 })
 
 describe('coverage ledger edges', () => {

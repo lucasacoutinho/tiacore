@@ -1,19 +1,15 @@
 import { defineConfig, r, use } from '@lucasacoutinho/archer'
 
 const allowed: Record<string, readonly string[]> = {
-  assurance: ['core', 'wire', 'host', 'engine', 'runners'],
-  cli: ['core', 'wire', 'host', 'engine', 'runners', 'assurance'],
   core: [],
-  engine: ['core', 'wire', 'host', 'probe'],
   evidence: [],
-  host: ['core', 'wire'],
   probe: ['core'],
-  runners: ['core', 'wire', 'host', 'probe', 'engine', 'evidence'],
-  wire: ['core'],
+  native: ['core'],
+  runners: ['core', 'native', 'probe', 'evidence'],
 }
 
-// The workspace loader imports a user-chosen config module at runtime.
-const workspaceLoader = 'src/assurance/workspace/config.ts'
+const loader = 'src/native/binding.ts'
+const staticSources = { all: ['src/**', { not: loader }] }
 
 export default defineConfig({
   // A baseline would accept violations silently.
@@ -22,8 +18,11 @@ export default defineConfig({
   projects: ['tsconfig.build.json'],
   rules: [
     r.acyclic('strict/no-cycles', 'src/**'),
-    r.resolvable('strict/resolvable-dependencies', {
-      all: ['src/**', { not: workspaceLoader }],
+    r.resolvable('strict/resolvable-dependencies', staticSources),
+    r.resolvable('native/resolvable-dependencies', loader, {
+      allowComputed: true,
+      reason:
+        'The addon path depends on the host platform and can be overridden by the user.',
     }),
     r.forbidUse('strict/strict-equality', 'src/**', use.looseEquality),
     // A layer may import local files only from itself and the layers listed.
@@ -38,13 +37,16 @@ export default defineConfig({
     ),
     r.forbid(
       'boundaries/no-entrypoint-backedges',
-      { all: ['src/**', { not: ['src/entries/**', workspaceLoader] }] },
+      { all: [staticSources, { not: 'src/entries/**' }] },
       'src/entries/**',
       {
         reason:
           'Package entry points stay thin leaves of the dependency graph.',
       },
     ),
+    r.forbid('native/no-entrypoint-backedges', loader, 'src/entries/**', {
+      localOnly: true,
+    }),
     // At most 799 lines, so every file stays under 800.
     r.maxLines('maintainability/source-size', 'src/**', 799),
   ],

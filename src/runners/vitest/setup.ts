@@ -1,5 +1,5 @@
 // Runs inside every Vitest worker (and browser-mode iframe) before each test
-// file. Plain TypeScript: no Effect and no Node built-ins on this path.
+// file. This setup also runs in a browser-mode iframe.
 //
 // Attribution windows, in Vitest's per-test order:
 //   aroundEach start -> beforeEach hooks (parents first) -> body -> afterEach
@@ -7,13 +7,13 @@
 // A marker appended to every suite's beforeEach list runs after that suite's
 // own hooks; the marker of the test's own suite is the last one to run, so the
 // body window opens there. A marker placed to run first among afterEach hooks
-// closes it. Coverage outside the body (fixtures, lazily built layers, hooks)
+// closes it. Coverage outside the body (fixtures, lazily built resources, hooks)
 // becomes the module's collection coverage, which every test of the module
 // shares. When hooks run in parallel the body cannot be bounded, and the
 // module is recorded in concurrent mode: its tests fall back to whole-file
 // selection.
 //
-// A detached Effect fiber can outlive the test that forked it and run during a
+// Detached work can outlive the test that started it and run during a
 // later test. The later test did not cause that work, so ./leftover.ts routes
 // its counters to collection (every test of the module shares them) instead
 // of the later test's window.

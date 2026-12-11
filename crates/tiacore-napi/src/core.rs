@@ -14,7 +14,7 @@ use tiacore_core::{
     verdict::{self, Guards, Outcome, SuitePhaseOutcomes, VerdictInput, VerdictIssue},
     window::{CoverageEvent, CoverageWindowAcc, WindowError},
 };
-use tiacore_engine::plan::protocol::UnknownChange;
+use tiacore_engine::{host_path, plan::protocol::UnknownChange};
 
 use crate::{decode, invalid, json_to_js};
 
@@ -44,6 +44,21 @@ pub fn is_safe_relative_path(value: String) -> bool {
 #[napi]
 pub fn is_safe_runner(value: String) -> bool {
     path::is_safe_runner(&value)
+}
+
+#[napi]
+pub fn tracked_file(root: String, path: String, repository_root: Option<String>) -> Option<String> {
+    host_path::tracked_file(&root, &path, repository_root.as_deref().unwrap_or(&root))
+}
+
+#[napi]
+pub fn project_relative(root: String, path: String) -> Option<String> {
+    host_path::project_relative(&root, &path)
+}
+
+#[napi]
+pub fn resolve_cache_dir(root: String, path: String) -> String {
+    host_path::resolve_cache_dir(&root, &path)
 }
 
 #[napi]

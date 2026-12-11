@@ -3,17 +3,17 @@ import { describe, expect, test } from 'vitest'
 import {
   createImpactPlan,
   mergeImpactGraphs,
-} from '../../src/engine/plan/protocol.ts'
+} from '../../src/native/protocol.ts'
 import {
   normalizeProtocolPath,
   normalizeProtocolPaths,
-} from '../../src/engine/plan/protocol.ts'
+} from '../../src/native/protocol.ts'
 import {
   TIA_PROTOCOL_VERSION,
   type TiaImpactGraph,
   type TiaSuiteDescriptor,
 } from '../../src/core/protocol.ts'
-import { parseImpactGraph } from '../../src/wire/decode.ts'
+import { parseImpactGraph } from '../../src/native/protocol.ts'
 
 const catalog: TiaSuiteDescriptor[] = [
   {

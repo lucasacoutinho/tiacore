@@ -118,24 +118,26 @@ fn file_store_prepare_commit_replay_and_skip_when_observations_are_stale() {
 }
 
 #[derive(Clone, Default)]
-struct Recorder(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+struct Recorder(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
 
 impl ReplayAdapter for Recorder {
     fn on_run_start(&self, plan: &TiaReplayRunEvent) -> Result<(), String> {
         self.0
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .push(format!("start:{}", plan.replayed_tests));
         Ok(())
     }
 
     fn on_test_replayed(&self, result: &CachedTestResult) -> Result<(), String> {
-        self.0.borrow_mut().push(format!("replay:{}", result.id));
+        self.0.lock().unwrap().push(format!("replay:{}", result.id));
         Ok(())
     }
 
     fn on_run_complete(&self, event: &ReplayComplete<'_>) -> Result<(), String> {
         self.0
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .push(format!("complete:{}", event.executed_test_files.join(",")));
         Ok(())
     }
@@ -190,7 +192,7 @@ fn memory_ports_emit_lifecycle_events_and_write_a_wire_snapshot() {
     assert_eq!(engine.prepare().unwrap().replayed_tests, 2);
     assert!(engine.commit(&[], &[]).unwrap().is_some());
     assert_eq!(
-        *recorder.0.borrow(),
+        *recorder.0.lock().unwrap(),
         [
             "start:0",
             "complete:test/a.test.ts,test/b.test.ts",

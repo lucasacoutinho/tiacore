@@ -34,9 +34,9 @@ pub struct TiaGitLabCiOptions {
     pub token_env: Option<String>,
 }
 
-pub struct GitLabCiArtifactProvider<'a> {
+pub struct GitLabCiArtifactProvider<'a, C: HttpClient + ?Sized = dyn HttpClient + 'a> {
     pub options: TiaGitLabCiOptions,
-    pub client: &'a dyn HttpClient,
+    pub client: &'a C,
 }
 
 #[derive(Deserialize)]
@@ -84,7 +84,7 @@ fn explicit_pipeline(id: &TiaArtifactId) -> Option<Pipeline> {
     })
 }
 
-impl ArtifactProvider for GitLabCiArtifactProvider<'_> {
+impl<C: HttpClient + ?Sized> ArtifactProvider for GitLabCiArtifactProvider<'_, C> {
     fn name(&self) -> &str {
         "GitLab CI"
     }

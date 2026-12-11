@@ -35,6 +35,7 @@ use dispatch::{Action, Invocation, Parsed};
 /// Run the CLI and return its exit code. The same code is stored in `io.exit_code`.
 /// Expected failures are reported through the provided streams.
 pub fn run_cli(argv: impl IntoIterator<Item = impl AsRef<str>>, io: &mut CliIo<'_>) -> i32 {
+    io.silent_failure = false;
     let argv: Vec<_> = argv
         .into_iter()
         .map(|arg| arg.as_ref().to_owned())
@@ -118,7 +119,8 @@ fn execute(argv: &[String], args: &Invocation, io: &mut CliIo<'_>) -> std::io::R
 }
 
 fn report(io: &mut CliIo<'_>, error: TiaError) -> std::io::Result<i32> {
-    if !matches!(error, TiaError::Failed { silent: true, .. }) {
+    io.silent_failure = matches!(error, TiaError::Failed { silent: true, .. });
+    if !io.silent_failure {
         writeln!(io.stderr, "{error}")?;
     }
     Ok(1)

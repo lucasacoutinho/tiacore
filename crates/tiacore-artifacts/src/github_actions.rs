@@ -25,9 +25,9 @@ pub struct TiaGitHubActionsOptions {
     pub token_env: Option<String>,
 }
 
-pub struct GitHubActionsArtifactProvider<'a> {
+pub struct GitHubActionsArtifactProvider<'a, C: HttpClient + ?Sized = dyn HttpClient + 'a> {
     pub options: TiaGitHubActionsOptions,
-    pub client: &'a dyn HttpClient,
+    pub client: &'a C,
 }
 
 #[derive(Deserialize)]
@@ -58,7 +58,7 @@ fn is_pattern(pattern: &str) -> bool {
     pattern.starts_with('!')
 }
 
-impl ArtifactProvider for GitHubActionsArtifactProvider<'_> {
+impl<C: HttpClient + ?Sized> ArtifactProvider for GitHubActionsArtifactProvider<'_, C> {
     fn name(&self) -> &str {
         "GitHub Actions"
     }

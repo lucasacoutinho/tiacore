@@ -1,10 +1,9 @@
 import type { Instrumenter } from 'istanbul-lib-instrument'
 
 import type { TiaRuntimeGraphPartition } from '../../core/runtime.ts'
-import { CoverageTemplates } from '../../engine/coverage/templates.ts'
-import type { TiaCoverageRuntime } from '../../engine/coverage/types.ts'
-import type { BegunRun } from '../../engine/lifecycle.ts'
-import type { VerificationTarget } from '../../engine/verification-snapshot.ts'
+import { CoverageTemplates } from '../shared/coverage-templates.ts'
+import type { TiaCoverageRuntime } from '../../core/coverage.ts'
+import type { CoreRun } from '../../native/core.ts'
 import { coverageRuntime, type NormalizedOptions } from './options.ts'
 
 /** Which files the plugin instruments, built from the run's options. */
@@ -30,10 +29,8 @@ export interface TiaRuntime {
   partition: TiaRuntimeGraphPartition | null
   root: string
   /** The planned run, once the plugin has planned it. */
-  run: BegunRun | null
+  run: CoreRun | null
   structuralFiles: string[]
-  /** Read when the run starts, so a misconfiguration fails before any test. */
-  verification: VerificationTarget | undefined
 }
 
 export function initialRuntime(
@@ -52,6 +49,5 @@ export function initialRuntime(
     root,
     run: null,
     structuralFiles: [],
-    verification: undefined,
   }
 }

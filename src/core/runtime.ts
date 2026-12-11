@@ -1,5 +1,5 @@
 // Runtime graph of the runner adapters (Vitest, Node, Bun, Playwright and the
-// generic adapter). src/wire/runtime-graph.ts validates stored graphs against it.
+// generic adapter).
 
 /** The runtime graph layout; a graph of another version is rebuilt. */
 export const GRAPH_SCHEMA_VERSION = 6
@@ -147,9 +147,6 @@ export const COVERAGE_FAMILIES = [
 
 export type CoverageFamily = (typeof COVERAGE_FAMILIES)[number]
 
-export const isCoverageFamily = (key: string): key is CoverageFamily =>
-  COVERAGE_FAMILIES.some((family) => family === key)
-
 export type RunMode = 'record' | 'replay'
 
 export interface RunPlanBaseline {
@@ -201,21 +198,4 @@ export interface RuntimePlanOptions {
   fresh: boolean
   ignoreChanges: string[]
   onUnknownChange: 'full' | 'ignore'
-}
-
-/** The result id of the failed case that stands for a test file that did not run. */
-export const moduleFailureId = (file: string): string => `module:${file}`
-
-/** Whether `id` is any file's module-failure id. */
-export const isModuleFailureId = (id: string): boolean =>
-  id.startsWith('module:')
-
-/** The failed result that stands for a test file that did not load or run. */
-export function moduleFailureResult(file: string): CachedTestResult {
-  return {
-    file,
-    fullName: `${file} (module failure)`,
-    id: moduleFailureId(file),
-    state: 'failed',
-  }
 }

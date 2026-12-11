@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 
-import { trackedFile } from '../../engine/host-path.ts'
+import { trackedFile } from '../../native/paths.ts'
 
 interface ModuleNodeLike {
   file: string | null

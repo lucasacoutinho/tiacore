@@ -26,6 +26,9 @@ try {
   } else {
     const { lanes, concurrency, failFast, root } = configured
     if (!Array.isArray(lanes)) throw new Error('TIA workspace options lanes Expected array')
+    if (concurrency !== undefined && !Number.isFinite(concurrency)) {
+      throw new Error('TIA workspace options concurrency Expected a finite number')
+    }
     const options = { concurrency, failFast, root, lanes: lanes.map((lane) => {
       const { id, command, arguments: args, cwd, dependsOn, environment, resourceLocks, runner } = lane
       if ((command === undefined) === (runner === undefined)) {

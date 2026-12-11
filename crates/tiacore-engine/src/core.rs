@@ -56,7 +56,7 @@ pub const DEFAULT_EXCLUDE: &[&str] = &[
 
 #[derive(Default)]
 pub struct TiaCoreOptions {
-    pub artifacts: Vec<Box<dyn ArtifactProvider>>,
+    pub artifacts: Vec<Box<dyn ArtifactProvider + Send>>,
     pub artifact_trust: Option<TiaArtifactTrustPolicy>,
     pub cache_dir: Option<String>,
     pub coverage_requested: bool,
@@ -71,7 +71,7 @@ pub struct TiaCoreOptions {
     pub log: Option<bool>,
     pub on_unknown_change: UnknownChange,
     pub partition: Option<RuntimePartition>,
-    pub replay_adapters: Vec<Box<dyn ReplayAdapter>>,
+    pub replay_adapters: Vec<Box<dyn ReplayAdapter + Send>>,
     pub root: Option<String>,
     pub runner: String,
     pub runtime: Option<FingerprintEnvironment>,
@@ -160,9 +160,12 @@ pub struct TiaCore {
     config: TiaCoreOptions,
     runtime: FingerprintEnvironment,
     env: BTreeMap<String, String>,
-    store: Box<dyn GraphStore>,
-    baselines: Box<dyn BaselineBackend>,
-    run_clock: Box<dyn Fn() -> String>,
+    ignored_prefixes: Vec<String>,
+    direct_fingerprint: bool,
+    verification_runner: Option<String>,
+    store: Box<dyn GraphStore + Send>,
+    baselines: Box<dyn BaselineBackend + Send>,
+    run_clock: Box<dyn Fn() -> String + Send>,
     prepared: Option<Prepared>,
 }
 
@@ -179,8 +182,8 @@ impl TiaCore {
     pub fn with_backends(
         mut config: TiaCoreOptions,
         env: BTreeMap<String, String>,
-        store: Box<dyn GraphStore>,
-        baselines: Box<dyn BaselineBackend>,
+        store: Box<dyn GraphStore + Send>,
+        baselines: Box<dyn BaselineBackend + Send>,
     ) -> Result<Self, TiaError> {
         if !is_safe_runner(&config.runner) {
             return Err(TiaError::Invalid(
@@ -213,6 +216,9 @@ impl TiaCore {
             config,
             runtime,
             env,
+            ignored_prefixes: Vec::new(),
+            direct_fingerprint: false,
+            verification_runner: None,
             store,
             baselines,
             run_clock: Box::new(timestamp),
@@ -221,9 +227,31 @@ impl TiaCore {
     }
 
     /// Supplies the persisted graph's RFC 3339 timestamp for each commit.
-    pub fn with_run_clock(mut self, clock: impl Fn() -> String + 'static) -> Self {
+    pub fn with_run_clock(mut self, clock: impl Fn() -> String + Send + 'static) -> Self {
         self.run_clock = Box::new(clock);
         self
+    }
+
+    /// Uses the host runner's existing cache and fingerprint layout.
+    pub fn with_project_cache(
+        mut self,
+        ignored_prefixes: Vec<String>,
+        verification_runner: Option<String>,
+    ) -> Self {
+        self.cache_dir.clone_from(&self.options.cache_dir);
+        self.direct_fingerprint = true;
+        self.verification_runner = verification_runner;
+        self.with_ignored_prefixes(ignored_prefixes)
+    }
+
+    /// Skips outputs produced by the host when taking Git baselines.
+    pub fn with_ignored_prefixes(mut self, ignored_prefixes: Vec<String>) -> Self {
+        self.ignored_prefixes = ignored_prefixes;
+        self
+    }
+
+    pub fn partition(&self) -> Option<&RuntimePartition> {
+        self.prepared.as_ref()?.partition.as_ref()
     }
 
     fn fingerprint(&self) -> Result<String, TiaError> {
@@ -233,6 +261,9 @@ impl TiaCore {
             &self.config.extra_files,
             &self.runtime,
         )?;
+        if self.direct_fingerprint {
+            return Ok(fingerprint);
+        }
         Ok(runner_fingerprint(
             &fingerprint,
             &self.config.files,
@@ -253,10 +284,19 @@ impl TiaCore {
     }
 
     pub fn prepare(&mut self) -> Result<&RunPlan, TiaError> {
+        self.prepare_with_artifacts(None)
+    }
+
+    /// Optional invocation-scoped providers let the host attach callbacks.
+    pub fn prepare_with_artifacts(
+        &mut self,
+        providers: Option<&[Box<dyn ArtifactProvider + Send>]>,
+    ) -> Result<&RunPlan, TiaError> {
         let verification = verification_target(&self.env)?;
         let ignored: Vec<_> = project_relative(&self.root, &self.options.cache_dir)
             .filter(|prefix| !prefix.is_empty())
             .into_iter()
+            .chain(self.ignored_prefixes.iter().cloned())
             .collect();
         let fingerprint = self.fingerprint()?;
         let snapshot = snapshot_project(self.baselines.as_ref(), &self.root, &ignored, fingerprint);
@@ -278,7 +318,11 @@ impl TiaCore {
                 .to_string_lossy()
                 .into_owned()
         });
-        let providers: Vec<_> = self.config.artifacts.iter().map(Box::as_ref).collect();
+        let providers: Vec<&dyn ArtifactProvider> = providers
+            .unwrap_or(&self.config.artifacts)
+            .iter()
+            .map(|provider| provider.as_ref() as &dyn ArtifactProvider)
+            .collect();
         let restore = (!providers.is_empty()).then_some(ArtifactRestoreOptions {
             log: self.options.log,
             providers: &providers,
@@ -421,7 +465,10 @@ impl TiaCore {
             executed_test_ids,
             graph: &graph,
             plan: &prepared.run.plan,
-            runner: &self.config.runner,
+            runner: self
+                .verification_runner
+                .as_deref()
+                .unwrap_or(&self.config.runner),
             success,
             target: prepared.verification.as_ref(),
         })?;

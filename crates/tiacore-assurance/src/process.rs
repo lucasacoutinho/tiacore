@@ -1,5 +1,6 @@
 use std::{
     ffi::OsString,
+    io::{self, ErrorKind},
     path::Path,
     process::{Command, ExitStatus},
 };
@@ -32,6 +33,22 @@ pub(crate) fn terminal(
     cwd: &Path,
     environment: &std::collections::BTreeMap<String, Option<OsString>>,
 ) -> Result<i32, TiaError> {
+    if executable.contains('\0') {
+        return Err(io_error("The command must be a string without null bytes"));
+    }
+    if arguments.iter().any(|value| value.contains('\0')) {
+        return Err(io_error("The arguments must be strings without null bytes"));
+    }
+    if environment.iter().any(|(key, value)| {
+        key.contains('\0')
+            || value
+                .as_ref()
+                .is_some_and(|value| value.as_os_str().as_encoded_bytes().contains(&0))
+    }) {
+        return Err(io_error(
+            "The environment must contain strings without null bytes",
+        ));
+    }
     command(
         executable,
         arguments,
@@ -40,7 +57,15 @@ pub(crate) fn terminal(
     )
     .status()
     .map(|status| status.code().unwrap_or(128))
-    .map_err(|error| io_error(format!("{executable}: {error}")))
+    .map_err(|error| spawn_error(executable, error))
+}
+
+pub(crate) fn spawn_error(executable: &str, error: io::Error) -> TiaError {
+    match error.kind() {
+        ErrorKind::NotFound => io_error(format!("spawn {executable} ENOENT")),
+        ErrorKind::PermissionDenied => io_error(format!("spawn {executable} EACCES")),
+        _ => io_error(format!("spawn {executable}: {error}")),
+    }
 }
 
 #[derive(Default)]

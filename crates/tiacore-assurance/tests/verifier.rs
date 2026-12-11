@@ -35,7 +35,7 @@ fn options(root: &Path) -> TiaVerificationOptions {
 fn writes_the_v2_receipt_for_multiple_kinds_and_preserves_command_failure() {
     let root = tempfile::tempdir().unwrap();
     let mut options = options(root.path());
-    options.environment = Some(BTreeMap::from([("TIA_FRESH".into(), "yes".into())]));
+    options.environment = Some(BTreeMap::from([("TIA_FRESH".into(), Some("yes".into()))]));
     let mut phases = Vec::new();
     let mut scratch = Vec::new();
     let receipt = TiaVerifier::new(options)

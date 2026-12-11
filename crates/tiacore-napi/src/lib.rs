@@ -4,10 +4,15 @@ pub mod cli;
 pub mod core;
 pub mod engine;
 pub mod observe;
+pub mod parsers;
 pub mod store;
 pub mod wire;
 
-use napi::{Error, Result, Status};
+use napi::{
+    bindgen_prelude::{block_on, Promise},
+    threadsafe_function::ThreadsafeFunction,
+    Error, Result, Status,
+};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use tiacore_wire::TiaError;
@@ -24,6 +29,14 @@ fn native_error(error: TiaError) -> Error {
         _ => Status::GenericFailure,
     };
     Error::new(status, format!("{kind}: {error}"))
+}
+
+type JsonCallback = ThreadsafeFunction<Value, Promise<Value>, Value, Status, false>;
+
+fn call_json(callback: &JsonCallback, value: Value) -> std::result::Result<Value, TiaError> {
+    block_on(async { callback.call_async(value).await?.await }).map_err(|error| TiaError::Io {
+        message: error.reason,
+    })
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -80,6 +93,8 @@ fn json_to_js<'env>(env: &napi::Env, value: Value) -> Result<napi::Unknown<'env>
 
     match value {
         Value::Object(fields) => {
+            let mut fields: Vec<_> = fields.into_iter().collect();
+            fields.sort_by(|(left, _), (right, _)| tiacore_core::canonical::cmp_utf16(left, right));
             let mut object = Object::new(env)?;
             for (key, value) in fields {
                 let value = json_to_js(env, value)?;

@@ -1,5 +1,5 @@
 // Usage: node scripts/protocol-vectors.ts write | check
-//   write  regenerate docs/protocol/conformance/protocol/v1/generated-plans.json from the TypeScript planner
+//   write  regenerate docs/protocol/conformance/protocol/v1/generated-plans.json from the Rust planner
 //   check  fail if the committed file differs from what the planner produces today
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -9,7 +9,7 @@ import type {
   TiaImpactPlan,
   TiaSuiteDescriptor,
 } from '../src/core/protocol.ts'
-import { createImpactPlan } from '../src/engine/plan/protocol.ts'
+import { createImpactPlan } from '../src/native/protocol.ts'
 
 export const GENERATED_PLANS =
   'docs/protocol/conformance/protocol/v1/generated-plans.json'
@@ -400,7 +400,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     if (committed !== generateVectors()) {
       console.error(
-        `${GENERATED_PLANS} differs from the TypeScript planner; run with write`,
+        `${GENERATED_PLANS} differs from the Rust planner; run with write`,
       )
       process.exitCode = 1
     }

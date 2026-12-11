@@ -1,5 +1,5 @@
 import type { RunPlan } from '../../core/runtime.ts'
-import type { TiaCoreOptions, TiaObservation } from '../../engine/core.ts'
+import type { TiaCoreOptions, TiaObservation } from '../../core/core-options.ts'
 
 export interface TiaRunnerOptions extends Omit<
   TiaCoreOptions,

@@ -1,7 +1,8 @@
 import { resolve } from 'node:path'
 
-import { CoreRun } from '../../engine/core-run.ts'
-import { normalizedConcurrency } from '../../engine/scheduling.ts'
+import { CoreRun } from '../../native/core.ts'
+import { normalizedConcurrency } from '../../native/engine.ts'
+import { coverageReport } from '../shared/coverage-report.ts'
 import {
   relativeTestFiles,
   resolveTestFiles,
@@ -34,11 +35,13 @@ class BunTiaRunner implements TiaRunner {
   private readonly files: string[]
   private readonly log: boolean
   private readonly root: string
+  private readonly coverage: TiaRunnerOptions['coverage']
 
   constructor(options: TiaBunRunnerOptions) {
     this.root = resolve(options.root ?? process.cwd())
     this.files = resolveTestFiles(this.root, options.files ?? DEFAULT_BUN_TESTS)
     this.log = options.log ?? true
+    this.coverage = options.coverage
     this.context = {
       binary:
         options.binary ??
@@ -58,10 +61,12 @@ class BunTiaRunner implements TiaRunner {
   }
 
   async run(): Promise<TiaRunnerResult> {
+    const report = coverageReport(this.root, this.coverage, this.log)
     return await runKernel({
       core: this.core,
       files: this.files,
       label: 'bun',
+      ...(report === undefined ? {} : { report }),
       log: this.log,
       observeCachedCases: (results) =>
         observeBunCachedCases(this.context, results),

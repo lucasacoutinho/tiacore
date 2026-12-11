@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
 import { describe, expect, test } from 'vitest'
@@ -123,9 +123,17 @@ describe('stable release contract', () => {
   test('keeps package release version aligned', () => {
     const packageJson = json<PackageManifest>('package.json')
 
-    expect(packageJson.dependencies).not.toHaveProperty(
-      '@types/istanbul-lib-coverage',
-    )
+    expect(Object.keys(packageJson.dependencies).sort()).toEqual([
+      'istanbul-lib-coverage',
+      'istanbul-lib-instrument',
+      'istanbul-lib-report',
+      'istanbul-reports',
+    ])
+    expect(
+      Object.keys(packageJson.devDependencies).filter(
+        (name) => name === 'effect' || name.startsWith('@effect/'),
+      ),
+    ).toEqual([])
     expect(packageJson).toMatchObject({
       devDependencies: {
         '@types/istanbul-lib-coverage': '^2.0.6',
@@ -233,6 +241,12 @@ describe('stable release contract', () => {
     expect(packageJson.bin).toEqual({ tiacore: 'dist/entries/cli.js' })
     expect(existsSync(join(root, 'dist/entries/cli.js'))).toBe(true)
     expect(packageJson.types).toBe('./dist/entries/index.d.ts')
+  })
+
+  test('ships the native addon under dist/native', () => {
+    expect(readdirSync(join(root, 'dist/native'))).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^index\.[\w-]+\.node$/u)]),
+    )
   })
 
   test('is ESM only and runs on Node 22.12 or newer', () => {

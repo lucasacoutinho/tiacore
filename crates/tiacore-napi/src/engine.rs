@@ -1,15 +1,21 @@
 use std::{
     collections::{BTreeMap, HashSet},
     path::Path,
+    sync::{Arc, Mutex, MutexGuard},
     time::SystemTime,
 };
 
+use crate::{
+    artifacts::{SourcesInput, TrustInput},
+    blocking, decode, encode, encode_js, encode_optional_js, invalid, json_to_js, native_error,
+    store::ObservationsInput,
+    JsonCallback,
+};
 use chrono::{DateTime, SecondsFormat, Utc};
 use napi::{Env, Result, Unknown};
 use napi_derive::napi;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tiacore_artifacts::http::{get_bytes, Headers};
 use tiacore_core::canonical::{dedup_sorted_utf16, sort_utf16};
 use tiacore_engine::{
     baseline::{
@@ -28,10 +34,6 @@ use tiacore_engine::{
     glob::GlobMatcher,
     host_path::resolve_path,
     lifecycle::{skipped_commit_message, CommitOutcome, RunStamp},
-    parsers::{
-        bun_report, playwright_imports,
-        source_maps::{CoverageRange, SourceMapResolver},
-    },
     plan::{
         protocol::{self, ExecutionPolicy, ImpactPlanInput, UnknownChange},
         runtime::{self, RuntimePlanInput, RuntimePlanOptions},
@@ -51,13 +53,6 @@ use tiacore_wire::{
         TiaProtocolVerificationSnapshot, TiaReplayRunEvent, TiaSuiteOutcome, TiaVerificationPhase,
         TiaVerificationSnapshot, TIA_VERIFICATION_SNAPSHOT_VERSION,
     },
-};
-use url::Url;
-
-use crate::{
-    artifacts::{SourcesInput, TrustInput, HTTP_CLIENT},
-    decode, encode, encode_js, encode_optional_js, invalid, json_to_js, native_error,
-    store::ObservationsInput,
 };
 
 #[napi]
@@ -274,9 +269,50 @@ pub fn plan_protocol(env: &Env, input: Value) -> Result<Unknown<'_>> {
 }
 
 #[napi]
-pub fn explain_plan(plan: Value) -> Result<String> {
+pub fn explain_plan(plan: Value, maximum_decisions: Option<u32>) -> Result<String> {
     let plan: TiaReplayRunEvent = decode(plan, "run plan")?;
-    Ok(format_run_plan_details(&plan, 20).join("\n"))
+    Ok(format_run_plan_details(&plan, maximum_decisions.unwrap_or(20) as usize).join("\n"))
+}
+
+#[napi]
+pub fn normalize_protocol_path(value: String) -> Result<String> {
+    protocol::normalize_protocol_path(&value).map_err(native_error)
+}
+
+#[napi]
+pub fn normalize_protocol_paths(values: Vec<String>) -> Result<Vec<String>> {
+    protocol::normalize_protocol_paths(&values).map_err(native_error)
+}
+
+#[napi]
+pub fn merge_impact_graphs(env: &Env, graphs: Vec<Value>) -> Result<Unknown<'_>> {
+    encode_js(
+        env,
+        protocol::merge_impact_graphs(&graphs).map_err(native_error)?,
+    )
+}
+
+#[napi(js_name = "normalizedConcurrency")]
+pub fn native_concurrency(value: Option<f64>) -> Result<f64> {
+    normalized_concurrency(value)
+        .map(|count| count as f64)
+        .map_err(native_error)
+}
+
+#[napi]
+pub struct NativeGlobMatcher(GlobMatcher);
+
+#[napi]
+impl NativeGlobMatcher {
+    #[napi(constructor)]
+    pub fn new(patterns: Vec<String>) -> Self {
+        Self(GlobMatcher::new(&patterns))
+    }
+
+    #[napi]
+    pub fn matches(&self, path: String) -> bool {
+        self.0.is_match(&path)
+    }
 }
 
 #[derive(Deserialize)]
@@ -354,31 +390,41 @@ struct EdgesInput {
     options: FrameworkInput,
 }
 
-#[napi]
-pub fn discover_framework_edges(input: Value) -> Result<Value> {
-    let input: EdgesInput = decode(input, "framework edges input")?;
-    let adapters = edges::framework_adapters(FrameworkOptions {
-        database: input
-            .options
+fn framework_adapters(options: FrameworkInput) -> Vec<Box<dyn edges::FrameworkEdgeAdapter>> {
+    edges::framework_adapters(FrameworkOptions {
+        database: options
             .database
             .and_then(Toggle::into_options)
             .map(|options| DatabaseOptions {
                 migrations: options.migrations,
                 schemas: options.schemas,
             }),
-        views: input
-            .options
+        views: options
             .views
             .and_then(Toggle::into_options)
             .map(|options| ViewOptions {
                 extensions: options.extensions,
                 roots: options.roots,
             }),
-        subprocess: input.options.subprocess.map(|options| match options {
+        subprocess: options.subprocess.map(|options| match options {
             SubprocessInput::Options { mappings } | SubprocessInput::Mappings(mappings) => mappings,
         }),
         ..FrameworkOptions::default()
-    });
+    })
+}
+
+#[napi]
+pub fn builtin_framework_fingerprint(options: Value) -> Result<String> {
+    Ok(edges::framework_fingerprint(&framework_adapters(decode(
+        options,
+        "framework options",
+    )?)))
+}
+
+#[napi]
+pub fn discover_framework_edges(input: Value) -> Result<Value> {
+    let input: EdgesInput = decode(input, "framework edges input")?;
+    let adapters = framework_adapters(input.options);
     let result = edges::resolve_framework_edges(
         &adapters,
         &FrameworkEdgeContext {
@@ -505,91 +551,6 @@ pub fn build_verification_snapshot(env: &Env, input: Value) -> Result<Unknown<'_
     }
 }
 
-#[napi]
-pub fn parse_bun_junit(xml: String, root: Option<String>) -> Result<Value> {
-    encode(bun_report::parse_bun_junit(root.as_deref().unwrap_or("."), &xml).map_err(native_error)?)
-}
-
-#[napi]
-pub fn parse_bun_lcov(lcov: String, root: Option<String>) -> Result<Value> {
-    encode(bun_report::parse_bun_lcov(
-        root.as_deref().unwrap_or("."),
-        &lcov,
-    ))
-}
-
-#[napi]
-pub fn extract_js_imports(source: String) -> Value {
-    json!(playwright_imports::module_specifiers(&source))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RangeInput {
-    count: i64,
-    start_offset: i64,
-    end_offset: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SourceMapInput {
-    #[serde(alias = "url")]
-    script_url: String,
-    root: String,
-    script: Option<String>,
-    ranges: Option<Vec<RangeInput>>,
-    sources: Option<BTreeMap<String, String>>,
-}
-
-fn source_map_files(
-    resolver: &mut SourceMapResolver<impl FnMut(&Url, usize) -> Option<String>>,
-    input: &SourceMapInput,
-    url: &Url,
-) -> Vec<String> {
-    let Some(ranges) = &input.ranges else {
-        return resolver.source_map_files(url, &input.root);
-    };
-    let ranges: Vec<_> = ranges
-        .iter()
-        .map(|range| CoverageRange {
-            count: range.count,
-            start_offset: range.start_offset,
-            end_offset: range.end_offset,
-        })
-        .collect();
-    resolver.covered_source_map_files(url, input.script.as_deref(), &ranges, &input.root)
-}
-
-#[napi]
-pub fn resolve_source_map(input: Value) -> Result<Value> {
-    let input: SourceMapInput = decode(input, "source map input")?;
-    let url =
-        Url::parse(&input.script_url).map_err(|error| invalid(format!("script URL: {error}")))?;
-    let mut resolver = SourceMapResolver::new(|request: &Url, limit| {
-        let supplied = (request == &url)
-            .then_some(input.script.as_deref())
-            .flatten();
-        if let Some(script) = supplied {
-            return (script.len() <= limit).then(|| script.to_owned());
-        }
-        if let Some(sources) = &input.sources {
-            let text = sources.get(request.as_str())?;
-            return (text.len() <= limit).then(|| text.clone());
-        }
-        let bytes = get_bytes(
-            &*HTTP_CLIENT,
-            request.as_str(),
-            &Headers::new(),
-            limit as u64,
-        )
-        .ok()
-        .flatten()?;
-        Some(String::from_utf8_lossy(&bytes).into_owned())
-    });
-    encode(source_map_files(&mut resolver, &input, &url))
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NativeCoreOptions {
@@ -604,6 +565,11 @@ struct NativeCoreOptions {
     extra_files: Vec<String>,
     files: Vec<String>,
     fingerprint: Option<String>,
+    #[serde(default)]
+    project_cache: bool,
+    #[serde(default)]
+    ignored_prefixes: Vec<String>,
+    verification_runner: Option<String>,
     #[serde(default)]
     framework_fingerprint: String,
     fresh: Option<bool>,
@@ -633,14 +599,31 @@ struct RecordInput {
 }
 
 #[napi]
-pub struct NativeTiaCore(TiaCore);
+pub struct NativeTiaCore(Arc<Mutex<TiaCore>>);
+
+impl NativeTiaCore {
+    fn core(&self) -> Result<MutexGuard<'_, TiaCore>> {
+        self.0
+            .try_lock()
+            .map_err(|_| invalid("TIA core is currently preparing a run"))
+    }
+}
+
+fn commit_result(outcome: CommitOutcome) -> Value {
+    match outcome {
+        CommitOutcome::Committed(graph) => json!({ "status": "committed", "graph": graph }),
+        CommitOutcome::Skipped(reason) => json!({
+            "status": "skipped", "reason": skipped_commit_message(&reason),
+        }),
+    }
+}
 
 #[napi]
 impl NativeTiaCore {
     #[napi(constructor)]
     pub fn new(options: Value) -> Result<Self> {
         let options: NativeCoreOptions = decode(options, "TiaCore options")?;
-        TiaCore::new(TiaCoreOptions {
+        let core = TiaCore::new(TiaCoreOptions {
             artifacts: options
                 .artifacts
                 .map(SourcesInput::into_providers)
@@ -665,28 +648,60 @@ impl NativeTiaCore {
             runtime: options.runtime.map(Into::into),
             test_files: options.test_files,
         })
-        .map(Self)
-        .map_err(native_error)
+        .map_err(native_error)?;
+        let core = if options.project_cache {
+            core.with_project_cache(options.ignored_prefixes, options.verification_runner)
+        } else {
+            core.with_ignored_prefixes(options.ignored_prefixes)
+        };
+        Ok(Self(Arc::new(Mutex::new(core))))
     }
 
     #[napi(getter)]
-    pub fn cache_dir(&self) -> String {
-        self.0.cache_dir.clone()
+    pub fn cache_dir(&self) -> Result<String> {
+        Ok(self.core()?.cache_dir.clone())
     }
 
     #[napi(getter)]
-    pub fn root(&self) -> String {
-        self.0.root.clone()
+    pub fn root(&self) -> Result<String> {
+        Ok(self.core()?.root.clone())
     }
 
     #[napi(getter)]
     pub fn plan<'env>(&self, env: &'env Env) -> Result<Unknown<'env>> {
-        encode_js(env, self.0.plan().map_err(native_error)?)
+        encode_js(env, self.core()?.plan().map_err(native_error)?)
     }
 
     #[napi]
     pub fn prepare<'env>(&mut self, env: &'env Env) -> Result<Unknown<'env>> {
-        encode_js(env, self.0.prepare().map_err(native_error)?)
+        encode_js(env, self.core()?.prepare().map_err(native_error)?)
+    }
+
+    #[napi]
+    pub async fn prepare_async(
+        &self,
+        sources: Option<Value>,
+        callback: Option<JsonCallback>,
+    ) -> Result<()> {
+        let core = Arc::clone(&self.0);
+        blocking(move || {
+            let providers = sources
+                .map(|sources| decode::<SourcesInput>(sources, "artifact sources"))
+                .transpose()?
+                .map(|sources| sources.with_callback(callback))
+                .transpose()?;
+            core.lock()
+                .map_err(|_| invalid("TIA core prepare failed"))?
+                .prepare_with_artifacts(providers.as_deref())
+                .map_err(native_error)?;
+            Ok(())
+        })
+        .await
+    }
+
+    #[napi(getter)]
+    pub fn partition(&self) -> Result<Value> {
+        encode(self.core()?.partition())
     }
 
     #[napi]
@@ -700,7 +715,7 @@ impl NativeTiaCore {
                 .unwrap_or(defaults.coverage_complete),
         };
         let result = self
-            .0
+            .core()?
             .record(
                 input.observations.into(),
                 stamp,
@@ -708,15 +723,22 @@ impl NativeTiaCore {
                 input.success,
             )
             .map_err(native_error)?;
-        match result {
-            CommitOutcome::Committed(graph) => {
-                json_to_js(env, json!({ "status": "committed", "graph": graph }))
-            }
-            CommitOutcome::Skipped(reason) => json_to_js(
-                env,
-                json!({ "status": "skipped", "reason": skipped_commit_message(&reason) }),
-            ),
-        }
+        json_to_js(env, commit_result(result))
+    }
+
+    #[napi]
+    pub fn commit_outcome<'env>(
+        &self,
+        env: &'env Env,
+        observations: Value,
+        whole_test_files: Vec<String>,
+    ) -> Result<Unknown<'env>> {
+        let observations: Vec<TiaObservation> = decode(observations, "test observations")?;
+        let outcome = self
+            .core()?
+            .commit_outcome(&observations, &whole_test_files)
+            .map_err(native_error)?;
+        json_to_js(env, commit_result(outcome))
     }
 
     #[napi]
@@ -729,7 +751,7 @@ impl NativeTiaCore {
         let observations: Vec<TiaObservation> = decode(observations, "test observations")?;
         encode_js(
             env,
-            self.0
+            self.core()?
                 .commit(&observations, &whole_test_files)
                 .map_err(native_error)?,
         )
@@ -737,7 +759,8 @@ impl NativeTiaCore {
 
     #[napi]
     pub fn explain(&self, maximum_decisions: Option<u32>) -> Result<String> {
-        let plan = self.0.plan().map_err(native_error)?;
+        let core = self.core()?;
+        let plan = core.plan().map_err(native_error)?;
         Ok(
             format_run_plan_details(&plan.event, maximum_decisions.unwrap_or(20) as usize)
                 .join("\n"),
@@ -746,6 +769,24 @@ impl NativeTiaCore {
 
     #[napi]
     pub fn replayed_results(&self) -> Result<Value> {
-        encode(self.0.replayed_results().map_err(native_error)?)
+        encode(self.core()?.replayed_results().map_err(native_error)?)
     }
+}
+
+#[napi]
+pub fn repository_top(root: String) -> Option<String> {
+    tiacore_engine::baseline::git::repository_top(root)
+}
+
+#[napi]
+pub fn replayed_results(input: Value) -> Result<Value> {
+    let plan = decode(input, "runtime plan")?;
+    encode(tiacore_engine::replay::replayed_results(&plan))
+}
+
+#[napi]
+pub fn missing_selection_message(missing: Vec<String>) -> String {
+    skipped_commit_message(
+        &tiacore_engine::lifecycle::CommitSkipped::SelectionUnobserved { missing },
+    )
 }

@@ -1,8 +1,11 @@
+import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, test } from 'vitest'
+
+import { VERSION } from '../../src/core/version.ts'
 
 interface Metafile {
   outputs: Record<
@@ -106,13 +109,32 @@ describe('built package', () => {
     }
   })
 
-  test('the Vitest worker setup loads no Effect module', () => {
-    const effectInputs = [
-      ...staticInputs('dist/entries/vitest-setup.js'),
-    ].filter((input) => input.includes('node_modules/effect/'))
-    expect(effectInputs).toEqual([])
-    expect(staticInputs('dist/entries/vitest-setup.js').size).toBeGreaterThan(0)
+  test('bundles contain no Effect inputs or imports', () => {
+    const effect = /(?:^|\/)(?:@effect\/|effect(?:\/|$))/u
+    for (const [output, meta] of Object.entries(metafile.outputs)) {
+      expect(
+        Object.keys(meta.inputs).filter((input) => effect.test(input)),
+        output,
+      ).toEqual([])
+      expect(
+        meta.imports.filter(({ path }) => effect.test(path)),
+        output,
+      ).toEqual([])
+    }
   })
+
+  test.each(['vitest-setup', 'evidence', 'cli'])(
+    '%s never loads native code statically',
+    (entry) => {
+      const inputs = [...staticInputs(`dist/entries/${entry}.js`)]
+      expect(inputs.length).toBeGreaterThan(0)
+      expect(
+        inputs.filter(
+          (input) => input.startsWith('src/native/') || input.endsWith('.node'),
+        ),
+      ).toEqual([])
+    },
+  )
 
   // vitest is an optional peer: only the worker setup, which Vitest itself
   // loads, may import it before a hook runs.
@@ -131,10 +153,23 @@ describe('built package', () => {
     }
   })
 
-  test('the CLI version path loads no Effect module', () => {
-    const effectInputs = [...staticInputs('dist/entries/cli.js')].filter(
-      (input) => input.includes('node_modules/effect/'),
-    )
-    expect(effectInputs).toEqual([])
-  })
+  test.each(['--version', '-V'])(
+    'the CLI prints its version with %s and no native binding',
+    (flag) => {
+      const result = spawnSync(
+        process.execPath,
+        [join(root, 'dist/entries/cli.js'), flag],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            TIACORE_NATIVE_BINDING: join(root, 'missing-native-binding.node'),
+          },
+        },
+      )
+
+      expect(result.status, result.stderr).toBe(0)
+      expect(result.stdout).toBe(`${VERSION}\n`)
+    },
+  )
 })

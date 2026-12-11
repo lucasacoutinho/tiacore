@@ -182,3 +182,8 @@ pub fn is_ancestor(root: impl AsRef<Path>, ancestor: &str, descendant: &str) -> 
     )
     .is_some()
 }
+
+pub fn repository_top(root: impl AsRef<Path>) -> Option<String> {
+    let top = Git::new(root.as_ref()).locate()?.top.clone()?;
+    Some(slash(&top.to_string_lossy()))
+}

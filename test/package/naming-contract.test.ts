@@ -13,18 +13,13 @@ const legacyNames = [
   ['vitest', '-tia'].join(''),
 ]
 
-// The layers of docs/architecture/effect-conventions.md, plus the entry points.
 const SOURCE_DIRECTORIES = [
-  'assurance',
-  'cli',
   'core',
-  'engine',
   'entries',
   'evidence',
-  'host',
+  'native',
   'probe',
   'runners',
-  'wire',
 ]
 
 describe('tiacore naming contract', () => {
