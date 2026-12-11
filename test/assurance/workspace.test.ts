@@ -449,7 +449,7 @@ describe('workspace config', () => {
 
   test('accepts a TiaWorkspaceRunner instance', async () => {
     const path = await config(
-      `import { tia } from ${JSON.stringify(new URL('../../src/entries/workspace.ts', import.meta.url).href)}\nexport default tia({ lanes: [] })`,
+      `import { tia } from ${JSON.stringify(new URL('../../dist/entries/workspace.js', import.meta.url).href)}\nexport default tia({ lanes: [] })`,
     )
     const output = join(path, '..', 'out.json')
     await runCli(['run', '--config', path, '--output', output])
