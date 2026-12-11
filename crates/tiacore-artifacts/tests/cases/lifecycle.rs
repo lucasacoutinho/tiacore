@@ -222,6 +222,29 @@ fn filesystem_publish_promote_prune_and_restore_through_the_ports() {
 }
 
 #[test]
+fn timed_publication_retains_a_baseline_valid_at_publication_time() {
+    let root = tempfile::tempdir().unwrap();
+    let options = publisher(root.path());
+    let store = Store::new(Some(graph("fp")));
+    let issued_ms = 1_577_836_800_000;
+    let promoted = publish_graph_at(&options, true, &store, issued_ms).unwrap();
+    let path = root
+        .path()
+        .join(".tia-artifacts")
+        .join(archive_key(&promoted.sha256));
+    File::open(&path)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_millis(issued_ms as u64))
+        .unwrap();
+
+    publish_graph_at(&options, false, &store, issued_ms + 1_800_000).unwrap();
+    assert!(
+        path.is_file(),
+        "retention deleted a still-valid promoted baseline"
+    );
+}
+
+#[test]
 fn publish_refusals_and_option_errors_match_the_reference() {
     let root = tempfile::tempdir().unwrap();
     let mut options = publisher(root.path());

@@ -1341,12 +1341,18 @@ dependencies = [
 name = "tiacore-tear-host"
 version = "3.0.0-alpha.0"
 dependencies = [
+ "ed25519-dalek",
+ "pkcs8",
  "serde",
  "serde_json",
  "tear-host",
  "tear-pbt",
+ "tempfile",
+ "tiacore-artifacts",
  "tiacore-core",
  "tiacore-scalar",
+ "tiacore-store",
+ "tiacore-wire",
 ]
 
 [[package]]

@@ -25,7 +25,7 @@ use tiacore_wire::{
 use crate::{
     archive::write_artifact_archive,
     portable_graph::portable_graph_bytes,
-    sink::{ArtifactSink, ArtifactSinkInput, FilesystemArtifactSink},
+    sink::{ArtifactSink, ArtifactSinkInput, FilesystemArtifactSink, TimedFilesystemArtifactSink},
     support::{io_error, now_ms, resolve},
     trust::{create_artifact_attestation, TiaArtifactSigningOptions},
 };
@@ -146,6 +146,7 @@ pub fn publish_graph(
     publish_graph_at(options, promoted, store, now_ms())
 }
 
+/// Publishes a graph using the supplied Unix time in milliseconds for signing and filesystem retention.
 pub fn publish_graph_at(
     options: &TiaArtifactPublisherOptions<'_>,
     promoted: bool,
@@ -256,10 +257,13 @@ pub fn publish_graph_at(
     let sink = if let Some(sink) = options.sink {
         sink
     } else {
-        directory_sink = FilesystemArtifactSink {
-            directory: resolve_path(options.filesystem.directory.as_deref(), ".tia-artifacts")?,
-            base_url: options.filesystem.base_url.clone(),
-            retention: options.filesystem.retention,
+        directory_sink = TimedFilesystemArtifactSink {
+            sink: FilesystemArtifactSink {
+                directory: resolve_path(options.filesystem.directory.as_deref(), ".tia-artifacts")?,
+                base_url: options.filesystem.base_url.clone(),
+                retention: options.filesystem.retention,
+            },
+            issued_ms,
         };
         &directory_sink
     };

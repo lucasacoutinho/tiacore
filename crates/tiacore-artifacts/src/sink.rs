@@ -2,17 +2,21 @@ use std::{
     fs,
     io::Write,
     path::{Component, Path, PathBuf},
+    time::{Duration, UNIX_EPOCH},
 };
 
 use tempfile::NamedTempFile;
 use tiacore_core::{
     path::is_safe_relative_path,
-    retention::{resolve_retention, retention_problem, Retention, MANIFEST_KEY},
+    retention::{is_archive_key, resolve_retention, retention_problem, Retention, MANIFEST_KEY},
 };
 use tiacore_wire::{artifacts::TiaArtifactId, TiaError};
 use url::Url;
 
-use crate::{retention::prune_artifact_directory, support::io_error};
+use crate::{
+    retention::prune_artifact_directory_at,
+    support::{io_error, now_ms},
+};
 
 pub const FILESYSTEM_SINK_NAME: &str = "filesystem artifact sink";
 const ESCAPES_DIRECTORY: &str = "TIA artifact sink key escapes its directory";
@@ -56,11 +60,42 @@ impl ArtifactSink for FilesystemArtifactSink {
     }
 }
 
+pub(crate) struct TimedFilesystemArtifactSink {
+    pub sink: FilesystemArtifactSink,
+    pub issued_ms: i64,
+}
+
+impl ArtifactSink for TimedFilesystemArtifactSink {
+    fn name(&self) -> &str {
+        self.sink.name()
+    }
+
+    fn put(&self, input: ArtifactSinkInput<'_>) -> Result<ArtifactSinkResult, TiaError> {
+        put_to_directory_with_time(
+            &self.sink.directory,
+            self.sink.base_url.as_deref(),
+            input,
+            self.sink.retention,
+            Some(self.issued_ms),
+        )
+    }
+}
+
 pub fn put_to_directory(
     directory: &Path,
     base_url: Option<&str>,
     input: ArtifactSinkInput<'_>,
     retention: Retention,
+) -> Result<ArtifactSinkResult, TiaError> {
+    put_to_directory_with_time(directory, base_url, input, retention, None)
+}
+
+fn put_to_directory_with_time(
+    directory: &Path,
+    base_url: Option<&str>,
+    input: ArtifactSinkInput<'_>,
+    retention: Retention,
+    issued_ms: Option<i64>,
 ) -> Result<ArtifactSinkResult, TiaError> {
     if !is_safe_relative_path(input.key) || input.key.starts_with("..") {
         return Err(TiaError::Invalid(ESCAPES_DIRECTORY.into()));
@@ -108,12 +143,27 @@ pub fn put_to_directory(
     }
     let mut temporary = temporary_sibling(&parent).map_err(failed)?;
     temporary.write_all(input.body).map_err(failed)?;
+    if let Some(time) = issued_ms.filter(|_| is_archive_key(input.key)) {
+        let offset = Duration::from_millis(time.unsigned_abs());
+        let modified = if time < 0 {
+            UNIX_EPOCH.checked_sub(offset)
+        } else {
+            UNIX_EPOCH.checked_add(offset)
+        }
+        .ok_or_else(|| TiaError::Invalid("TIA artifact modification time is invalid".into()))?;
+        temporary.as_file().set_modified(modified).map_err(failed)?;
+    }
     temporary
         .persist(parent.join(filename))
         .map_err(|error| failed(error.error))?;
     if input.key == MANIFEST_KEY
         && let Some(policy) = resolve_retention(retention)
-        && let Err(error) = prune_artifact_directory(directory, policy, input.body)
+        && let Err(error) = prune_artifact_directory_at(
+            directory,
+            policy,
+            input.body,
+            issued_ms.unwrap_or_else(now_ms),
+        )
     {
         eprintln!(
             "TIA could not prune the artifact directory {}: {error}",

@@ -1,8 +1,11 @@
+mod artifact;
 mod coverage;
+mod graph_fixture;
 mod lifecycle;
 mod partition;
 mod retention;
 mod selection;
+mod store_commit;
 
 fn main() -> std::io::Result<()> {
     tear_host::serve_tests(vec![
@@ -10,5 +13,7 @@ fn main() -> std::io::Result<()> {
         lifecycle::test::<selection::SelectionUpdate>(),
         lifecycle::test::<partition::Partition>(),
         lifecycle::test::<retention::Retention>(),
+        lifecycle::test::<store_commit::StoreCommit>(),
+        lifecycle::test::<artifact::Artifacts>(),
     ])
 }

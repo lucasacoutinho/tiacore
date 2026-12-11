@@ -15,7 +15,7 @@ use tiacore_wire::{
 
 use crate::{
     archive::read_artifact_archive,
-    support::{id_text, io_error, resolve},
+    support::{id_text, io_error, now_ms, resolve},
     trust::{
         verify_artifact_attestation, TiaArtifactTrustPolicy, TiaArtifactTrustResult,
         VerifyArtifactInput,
@@ -243,7 +243,18 @@ pub fn restore_graph(
     baselines: &dyn BaselineBackend,
     merger: &dyn PartitionMerger,
 ) -> Result<RestoreArtifactResult, TiaError> {
-    Ok(restore_keeping(input, store, baselines, merger)?.result)
+    restore_graph_at(input, store, baselines, merger, now_ms())
+}
+
+/// Restores a graph using the supplied Unix time in milliseconds for trust decisions.
+pub fn restore_graph_at(
+    input: &RestoreArtifactsInput<'_>,
+    store: &dyn GraphStore,
+    baselines: &dyn BaselineBackend,
+    merger: &dyn PartitionMerger,
+    now: i64,
+) -> Result<RestoreArtifactResult, TiaError> {
+    Ok(restore_keeping_at(input, store, baselines, merger, now)?.result)
 }
 
 pub fn restore_keeping(
@@ -251,6 +262,16 @@ pub fn restore_keeping(
     store: &dyn GraphStore,
     baselines: &dyn BaselineBackend,
     merger: &dyn PartitionMerger,
+) -> Result<RestoreKeeping, TiaError> {
+    restore_keeping_at(input, store, baselines, merger, now_ms())
+}
+
+fn restore_keeping_at(
+    input: &RestoreArtifactsInput<'_>,
+    store: &dyn GraphStore,
+    baselines: &dyn BaselineBackend,
+    merger: &dyn PartitionMerger,
+    now: i64,
 ) -> Result<RestoreKeeping, TiaError> {
     if input.runner.is_some_and(|runner| !is_safe_runner(runner)) {
         return Err(TiaError::Invalid(
@@ -308,7 +329,7 @@ pub fn restore_keeping(
                 attestation: candidate.attestation.as_ref(),
                 graph: &candidate.graph,
                 graph_sha256: candidate.graph_sha256.as_deref(),
-                now_ms: None,
+                now_ms: Some(now),
                 policy: input.trust,
                 runner: input.runner,
             });

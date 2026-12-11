@@ -51,9 +51,18 @@ pub fn prune_artifact_directory(
     policy: RetentionPolicy,
     written: &[u8],
 ) -> io::Result<()> {
+    prune_artifact_directory_at(directory, policy, written, now_ms())
+}
+
+/// Prunes using the supplied Unix time in milliseconds for age and expiry checks.
+pub fn prune_artifact_directory_at(
+    directory: &Path,
+    policy: RetentionPolicy,
+    written: &[u8],
+    now: i64,
+) -> io::Result<()> {
     let manifest_path = directory.join(MANIFEST_KEY);
     let mut archives = Vec::new();
-    let now = now_ms();
     for entry in fs::read_dir(directory)?.flatten() {
         let Some(key) = entry
             .file_name()
