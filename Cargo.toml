@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/tiacore-scalar", "crates/tiacore-core"]
+members = ["crates/tiacore-scalar", "crates/tiacore-core", "crates/tiacore-wire"]
 
 [workspace.package]
 version = "3.0.0-alpha.0"
