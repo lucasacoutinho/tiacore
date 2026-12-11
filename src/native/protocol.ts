@@ -47,6 +47,24 @@ export function normalizeProtocolPaths(values: readonly string[]): string[] {
 
 export function parseImpactGraph(value: unknown): TiaImpactGraph {
   checkImpactOptionals(value)
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    try {
+      const json = JSON.stringify(value)
+      if (json !== undefined) {
+        return JSON.parse(
+          fromNative(() => binding().parseImpactGraphJson(json)),
+        ) as TiaImpactGraph
+      }
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        '_tag' in error &&
+        error._tag === 'TiaInvalid'
+      ) {
+        throw error
+      }
+    }
+  }
   return fromNative(() => binding().parseImpactGraph(value))
 }
 

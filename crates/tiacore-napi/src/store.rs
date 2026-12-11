@@ -18,20 +18,19 @@ use tiacore_wire::{
     },
 };
 
-use crate::{decode, encode, encode_js, encode_optional_js, invalid, json_to_js, native_error};
+use crate::{decode, encode, encode_json, encode_optional_js, invalid, json_to_js, native_error};
 
 pub(crate) static FILE_STORE: LazyLock<FileGraphStore> = LazyLock::new(FileGraphStore::new);
 
 #[napi]
-pub fn read_runtime_graph(env: &Env, cache_dir: String) -> Result<Unknown<'_>> {
-    encode_js(env, FILE_STORE.read(&cache_dir))
+pub fn read_runtime_graph(cache_dir: String) -> Result<String> {
+    encode_json(FILE_STORE.read(&cache_dir))
 }
 
 #[napi]
-pub fn commit_runtime_graph(env: &Env, cache_dir: String, commit: String) -> Result<Unknown<'_>> {
+pub fn commit_runtime_graph(cache_dir: String, commit: String) -> Result<String> {
     let commit = decode_commit(&commit)?;
-    encode_js(
-        env,
+    encode_json(
         FILE_STORE
             .commit(&cache_dir, commit)
             .map_err(native_error)?,
@@ -40,20 +39,18 @@ pub fn commit_runtime_graph(env: &Env, cache_dir: String, commit: String) -> Res
 
 #[napi]
 pub async fn read_runtime_graph_async(cache_dir: String) -> Result<String> {
-    crate::blocking(move || encode(FILE_STORE.read(&cache_dir)).map(|value| value.to_string()))
-        .await
+    crate::blocking(move || encode_json(FILE_STORE.read(&cache_dir))).await
 }
 
 #[napi]
 pub async fn commit_runtime_graph_async(cache_dir: String, commit: String) -> Result<String> {
     crate::blocking(move || {
         let commit = decode_commit(&commit)?;
-        encode(
+        encode_json(
             FILE_STORE
                 .commit(&cache_dir, commit)
                 .map_err(native_error)?,
         )
-        .map(|value| value.to_string())
     })
     .await
 }
@@ -235,31 +232,63 @@ struct HeaderInput {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviousGraph {
+    baseline: Baseline,
+    collection_coverage: BTreeMap<String, CoverageRecord>,
+    collection_files: BTreeMap<String, Vec<String>>,
+    complete: bool,
+    coverage_complete: bool,
+    coverage_maps: BTreeMap<String, CoverageTemplate>,
+    edges: BTreeMap<String, Vec<String>>,
+    fingerprint: String,
+    #[serde(default)]
+    partition: Option<RuntimePartition>,
+    results: BTreeMap<String, CachedTestResult>,
+    test_coverage: BTreeMap<String, CoverageRecord>,
+    test_edges: BTreeMap<String, TestEdgeRecord>,
+    updated_at: String,
+}
+
+impl From<PreviousGraph> for TiaRuntimeGraph {
+    fn from(previous: PreviousGraph) -> Self {
+        Self {
+            baseline: previous.baseline,
+            collection_coverage: previous.collection_coverage,
+            collection_files: previous.collection_files,
+            complete: previous.complete,
+            coverage_complete: previous.coverage_complete,
+            coverage_maps: previous.coverage_maps,
+            edges: previous.edges,
+            fingerprint: previous.fingerprint,
+            partition: previous.partition,
+            results: previous.results,
+            schema: tiacore_wire::runtime_graph::GRAPH_SCHEMA_VERSION,
+            test_coverage: previous.test_coverage,
+            test_edges: previous.test_edges,
+            updated_at: previous.updated_at,
+        }
+    }
+}
+
+#[derive(Deserialize)]
 struct UpdateInput {
     #[serde(flatten)]
     observations: ObservationsInput,
     header: HeaderInput,
-    previous: Option<TiaRuntimeGraph>,
+    previous: Option<PreviousGraph>,
     root: String,
 }
 
 #[napi]
-pub fn update_runtime_graph(env: &Env, input: String) -> Result<Unknown<'_>> {
-    encode_js(env, update_runtime_graph_input(&input)?)
+pub fn update_runtime_graph(input: String) -> Result<String> {
+    encode_json(update_runtime_graph_input(&input)?)
 }
 
 fn update_runtime_graph_input(input: &str) -> Result<TiaRuntimeGraph> {
-    let mut input: Value = serde_json::from_str(input)
+    let input: UpdateInput = serde_json::from_str(input)
         .map_err(|error| invalid(format!("runtime graph update: {error}")))?;
-    // The update always stamps the current schema and replaces the header.
-    // Only the cached record families are carried forward.
-    if let Some(previous) = input.get_mut("previous").and_then(Value::as_object_mut) {
-        previous.insert(
-            "schema".to_owned(),
-            Value::from(tiacore_wire::runtime_graph::GRAPH_SCHEMA_VERSION),
-        );
-    }
-    let input: UpdateInput = decode(input, "runtime graph update")?;
+    let previous = input.previous.map(TiaRuntimeGraph::from);
     let header = input.header;
     let observations = input.observations;
     Ok(update::update_runtime_graph(GraphUpdateInput {
@@ -278,7 +307,7 @@ fn update_runtime_graph_input(input: &str) -> Result<TiaRuntimeGraph> {
             updated_at: header.updated_at,
         },
         present_files: observations.present_files,
-        previous: input.previous.as_ref(),
+        previous: previous.as_ref(),
         results: observations.results,
         root: Path::new(&input.root),
         test_coverage: observations.test_coverage,

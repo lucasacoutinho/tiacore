@@ -3,15 +3,19 @@ import { asyncNativeFunction, nativeFunction } from './binding.ts'
 import type {
   GraphCommit,
   GraphHeader,
-  NativeBinding,
   RunObservations,
   StoredGraph,
 } from './binding-types.ts'
 import { errorMessage } from './errors.ts'
 
-export const readRuntimeGraph = nativeFunction(
-  (addon) => addon.readRuntimeGraph,
-)
+export type CommitRuntimeGraphResult =
+  | { status: 'committed' | 'merged'; graph: TiaRuntimeGraph }
+  | { status: 'conflict'; graph: TiaRuntimeGraph | null }
+
+const readRuntimeGraphJson = nativeFunction((addon) => addon.readRuntimeGraph)
+export function readRuntimeGraph(cacheDir: string): StoredGraph {
+  return JSON.parse(readRuntimeGraphJson(cacheDir)) as StoredGraph
+}
 const commitRuntimeGraphJson = nativeFunction(
   (addon) => addon.commitRuntimeGraph,
 )
@@ -24,8 +28,13 @@ function encodeCommit(commit: GraphCommit): string {
     })
   }
 }
-export function commitRuntimeGraph(cacheDir: string, commit: GraphCommit) {
-  return commitRuntimeGraphJson(cacheDir, encodeCommit(commit))
+export function commitRuntimeGraph(
+  cacheDir: string,
+  commit: GraphCommit,
+): CommitRuntimeGraphResult {
+  return JSON.parse(
+    commitRuntimeGraphJson(cacheDir, encodeCommit(commit)),
+  ) as CommitRuntimeGraphResult
 }
 const readRuntimeGraphJsonAsync = asyncNativeFunction(
   (addon) => addon.readRuntimeGraphAsync,
@@ -42,10 +51,10 @@ export async function readRuntimeGraphAsync(
 export async function commitRuntimeGraphAsync(
   cacheDir: string,
   commit: GraphCommit,
-): Promise<ReturnType<NativeBinding['commitRuntimeGraph']>> {
+): Promise<CommitRuntimeGraphResult> {
   return JSON.parse(
     await commitRuntimeGraphJsonAsync(cacheDir, encodeCommit(commit)),
-  ) as ReturnType<NativeBinding['commitRuntimeGraph']>
+  ) as CommitRuntimeGraphResult
 }
 export const purgeRuntimeGraph = nativeFunction(
   (addon) => addon.purgeRuntimeGraph,
@@ -74,7 +83,9 @@ export function updateRuntimeGraph(
     root: string
   },
 ): TiaRuntimeGraph {
-  return updateRuntimeGraphJson(JSON.stringify(input))
+  return JSON.parse(
+    updateRuntimeGraphJson(JSON.stringify(input)),
+  ) as TiaRuntimeGraph
 }
 export const emptyRuntimeGraph = nativeFunction(
   (addon) => addon.emptyRuntimeGraph,

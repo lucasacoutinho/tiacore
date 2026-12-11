@@ -10,11 +10,18 @@ use tiacore_wire::{
     verification::{TIA_VERIFICATION_RECEIPT_VERSION, TIA_VERIFICATION_SNAPSHOT_VERSION},
 };
 
-use crate::{decode, encode, encode_optional, native_error};
+use crate::{decode, encode, encode_json, encode_optional, invalid, native_error};
 
 #[napi]
 pub fn parse_impact_graph(value: Value) -> Result<Value> {
     encode(protocol::parse_impact_graph(&value).map_err(native_error)?)
+}
+
+#[napi]
+pub fn parse_impact_graph_json(json: String) -> Result<String> {
+    let value: Value =
+        serde_json::from_str(&json).map_err(|error| invalid(format!("impact graph: {error}")))?;
+    encode_json(protocol::parse_impact_graph(&value).map_err(native_error)?)
 }
 
 #[napi]

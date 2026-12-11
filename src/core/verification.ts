@@ -37,10 +37,9 @@ export interface TiaVerificationSnapshot {
 export type TiaSuiteOutcome = 'failed' | 'passed' | 'unknown'
 
 /**
- * What a suite-granular runner (k6, Maestro, Gradle, the Python and Go SDKs)
- * writes: the protocol plan it ran, the suites that ran, how each ended and
- * the impact graph it recorded. A suite plays the part of a test, so
- * `executedTestIds` lists suite ids.
+ * What a suite-granular protocol adapter writes: the protocol plan it ran,
+ * the suites that ran, how each ended and the impact graph it recorded. A
+ * suite plays the part of a test, so `executedTestIds` lists suite ids.
  */
 export interface TiaProtocolVerificationSnapshot {
   executedTestIds: string[]

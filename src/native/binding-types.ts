@@ -252,6 +252,7 @@ export interface NativeCore {
   readonly cacheDir: string
   readonly root: string
   readonly plan: RunPlan
+  readonly planJson: string
   readonly partition: TiaRuntimeGraphPartition | null
   prepare(): RunPlan
   prepareAsync(sources?: Sources, callback?: ProviderCallback): Promise<void>
@@ -408,6 +409,7 @@ export interface NativeBinding {
   ): boolean
 
   parseImpactGraph(value: unknown): TiaImpactGraph
+  parseImpactGraphJson(json: string): string
   decodeImpactGraphForPlan(value: unknown): TiaImpactGraph
   parseArtifactEnvelope(value: unknown): TiaArtifactEnvelope
   canonicalGraph(graph: TiaImpactGraph): TiaImpactGraph
@@ -431,14 +433,9 @@ export interface NativeBinding {
     TIA_PROTOCOL_LIMITS: Record<string, number>
   }
 
-  readRuntimeGraph(cacheDir: string): StoredGraph
+  readRuntimeGraph(cacheDir: string): string
   readRuntimeGraphAsync(cacheDir: string): Promise<string>
-  commitRuntimeGraph(
-    cacheDir: string,
-    commit: string,
-  ):
-    | { status: 'committed' | 'merged'; graph: TiaRuntimeGraph }
-    | { status: 'conflict'; graph: TiaRuntimeGraph | null }
+  commitRuntimeGraph(cacheDir: string, commit: string): string
   purgeRuntimeGraph(cacheDir: string): void
   commitRuntimeGraphAsync(cacheDir: string, commit: string): Promise<string>
   graphGeneration(graph: TiaRuntimeGraph): string
@@ -464,7 +461,7 @@ export interface NativeBinding {
     cacheDir: string,
     partition: TiaRuntimeGraphPartition,
   ): TiaRuntimeGraph | null
-  updateRuntimeGraph(inputJson: string): TiaRuntimeGraph
+  updateRuntimeGraph(inputJson: string): string
   emptyRuntimeGraph(): TiaRuntimeGraph
 
   readArtifactArchive(

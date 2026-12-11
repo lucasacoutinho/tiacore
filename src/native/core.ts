@@ -172,7 +172,10 @@ export class CoreRun {
   }
 
   get plan(): RunPlan {
-    return this.prepared ?? fromNative(() => this.native.plan)
+    return (
+      this.prepared ??
+      (JSON.parse(fromNative(() => this.native.planJson)) as RunPlan)
+    )
   }
 
   get partition() {
@@ -199,7 +202,9 @@ export class CoreRun {
           : undefined,
       ),
     )
-    const plan = (this.prepared = fromNative(() => this.native.plan))
+    const plan = (this.prepared = JSON.parse(
+      fromNative(() => this.native.planJson),
+    ) as RunPlan)
     if (notify)
       await notifyRunStart(
         this.options.replayAdapters,

@@ -70,6 +70,15 @@ fn encode(value: impl Serialize) -> Result<Value> {
     })
 }
 
+fn encode_json(value: impl Serialize) -> Result<String> {
+    serde_json::to_string(&value).map_err(|error| {
+        native_error(TiaError::Failed {
+            message: format!("Could not serialize native result: {error}"),
+            silent: false,
+        })
+    })
+}
+
 fn encode_optional<T: Serialize>(value: Option<T>) -> Result<Option<Value>> {
     value.map(encode).transpose()
 }

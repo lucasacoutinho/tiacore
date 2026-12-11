@@ -1537,7 +1537,7 @@ dependencies = [
 
 [[package]]
 name = "tiacore-artifacts"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "tiacore-assurance"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "chrono",
  "regex",
@@ -1576,7 +1576,7 @@ dependencies = [
 
 [[package]]
 name = "tiacore-cli"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "chrono",
  "ctrlc",
@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "tiacore-core"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1611,7 +1611,7 @@ dependencies = [
 
 [[package]]
 name = "tiacore-engine"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1635,7 +1635,7 @@ dependencies = [
 
 [[package]]
 name = "tiacore-ephyra"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "ed25519-dalek",
  "ephyra",
@@ -1654,7 +1654,7 @@ dependencies = [
 
 [[package]]
 name = "tiacore-napi"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "chrono",
  "napi",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "tiacore-observe"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "chrono",
  "httparse",
@@ -1696,11 +1696,11 @@ dependencies = [
 
 [[package]]
 name = "tiacore-scalar"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 
 [[package]]
 name = "tiacore-store"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "libc",
  "ryu-js",
@@ -1715,7 +1715,7 @@ dependencies = [
 
 [[package]]
 name = "tiacore-tear-host"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "ed25519-dalek",
  "pkcs8",
@@ -1734,7 +1734,7 @@ dependencies = [
 
 [[package]]
 name = "tiacore-wire"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "chrono",
  "ryu-js",

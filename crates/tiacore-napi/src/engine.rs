@@ -7,8 +7,8 @@ use std::{
 
 use crate::{
     artifacts::{SourcesInput, TrustInput},
-    blocking, call_json, decode, encode, encode_js, encode_optional_js, invalid, json_to_js,
-    json_to_js_sorted, native_error,
+    blocking, call_json, decode, encode, encode_js, encode_json, encode_optional_js, invalid,
+    json_to_js, json_to_js_sorted, native_error,
     store::ObservationsInput,
     JsonCallback,
 };
@@ -788,6 +788,11 @@ impl NativeTiaCore {
     #[napi(getter)]
     pub fn plan<'env>(&self, env: &'env Env) -> Result<Unknown<'env>> {
         encode_js(env, self.core()?.plan().map_err(native_error)?)
+    }
+
+    #[napi(getter)]
+    pub fn plan_json(&self) -> Result<String> {
+        encode_json(self.core()?.plan().map_err(native_error)?)
     }
 
     #[napi]
