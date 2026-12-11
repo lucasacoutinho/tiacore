@@ -1321,6 +1321,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiacore-assurance"
+version = "3.0.0-alpha.0"
+dependencies = [
+ "chrono",
+ "regex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tiacore-artifacts",
+ "tiacore-core",
+ "tiacore-engine",
+ "tiacore-scalar",
+ "tiacore-wire",
+]
+
+[[package]]
 name = "tiacore-core"
 version = "3.0.0-alpha.0"
 dependencies = [

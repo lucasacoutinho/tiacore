@@ -8,6 +8,7 @@ members = [
   "crates/tiacore-artifacts",
   "crates/tiacore-observe",
   "crates/tiacore-engine",
+  "crates/tiacore-assurance",
   "crates/tiacore-ephyra",
   "crates/tiacore-tear-host",
 ]
