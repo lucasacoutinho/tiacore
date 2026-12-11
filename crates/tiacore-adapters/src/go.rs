@@ -329,9 +329,11 @@ pub fn run(
     });
     let root = fs::canonicalize(&options.root)
         .map_err(|error| io_error(format!("resolve Go project root: {error}")))?;
+    let root_text = tiacore_engine::host_path::strip_verbatim(path_text(&root)?);
+    let root = PathBuf::from(&root_text);
     let project = Project {
         options,
-        root_text: path_text(&root)?.to_owned(),
+        root_text,
         root,
         patterns: if options.package_patterns.is_empty() {
             vec!["./...".into()]

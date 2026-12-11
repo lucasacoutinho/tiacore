@@ -51,7 +51,11 @@ impl Probe for LiveProbe<'_> {
 }
 
 fn real_root(root: &str) -> PathBuf {
-    fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root))
+    let resolved = fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
+    match resolved.to_str() {
+        Some(text) => PathBuf::from(crate::host_path::strip_verbatim(text)),
+        None => resolved,
+    }
 }
 
 impl BaselineBackend for LiveBaselines {

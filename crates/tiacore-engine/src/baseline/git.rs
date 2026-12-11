@@ -90,7 +90,7 @@ impl<'a> Git<'a> {
             .get_or_init(|| {
                 let (success, output) = exec(self.root, HEAD_AND_TOP)?;
                 let (inside, rest) = output.split_once('\n').unwrap_or((&output, ""));
-                if inside == "true" {
+                if inside.trim() == "true" {
                     if !success && !rest.trim().is_empty() {
                         return Some(Location {
                             head: None,
@@ -136,9 +136,16 @@ impl<'a> Git<'a> {
 
     fn repository_paths(&self, args: &[&str]) -> Option<Vec<String>> {
         let top = self.top()?;
-        paths(top, args)?
+        let normalize = |path: &Path| {
+            let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            resolved.to_str().map(crate::host_path::strip_verbatim)
+        };
+        let root = normalize(self.root)?;
+        let top_root = normalize(top)?;
+        let top_path = PathBuf::from(&top_root);
+        paths(&top_path, args)?
             .into_iter()
-            .map(|path| relative_path(self.root.to_str()?, top.join(path).to_str()?))
+            .map(|path| relative_path(&root, top_path.join(path).to_str()?))
             .collect()
     }
 

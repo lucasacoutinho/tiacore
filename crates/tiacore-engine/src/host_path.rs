@@ -4,10 +4,36 @@ pub fn slash(path: &str) -> String {
     path.replace('\\', "/")
 }
 
+/// Removes the Windows verbatim extended-length prefix (`\\?\` or `//?/`) when
+/// it wraps a drive letter or UNC share, keeping ordinary POSIX paths intact.
+pub fn strip_verbatim(path: &str) -> String {
+    if let Some(rest) = path
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| path.strip_prefix(r"\\?\unc\"))
+    {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = path
+        .strip_prefix("//?/UNC/")
+        .or_else(|| path.strip_prefix("//?/unc/"))
+    {
+        return format!("//{rest}");
+    }
+    if let Some(rest) = path
+        .strip_prefix(r"\\?\")
+        .or_else(|| path.strip_prefix("//?/"))
+        && matches!(rest.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
+    {
+        return rest.to_owned();
+    }
+    path.to_owned()
+}
+
 fn windows_path(value: &str) -> bool {
-    let bytes = value.as_bytes();
+    let stripped = strip_verbatim(value);
+    let bytes = stripped.as_bytes();
     matches!(bytes, [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
-        || unc(&slash(value)).is_some()
+        || unc(&slash(&stripped)).is_some()
 }
 
 fn unc(path: &str) -> Option<(&str, &str, &str)> {
@@ -93,7 +119,13 @@ fn clean(path: &str, win: bool, trailing: bool) -> String {
 fn resolve_with(root: &str, path: &str, win: bool) -> String {
     let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
     let cwd = cwd.to_string_lossy();
-    let normalize = |value: &str| if win { slash(value) } else { value.to_owned() };
+    let normalize = |value: &str| {
+        if win {
+            slash(&strip_verbatim(value))
+        } else {
+            value.to_owned()
+        }
+    };
     let (cwd, root, path) = (normalize(&cwd), normalize(root), normalize(path));
     let mut device = String::new();
     let mut tail = String::new();
@@ -198,4 +230,27 @@ pub fn tracked_file(root: &str, path: &str, repository_root: &str) -> Option<Str
     }
     let file = slash(&relative(root, path, win)?);
     (!file.is_empty() && !file.split('/').all(|part| part == "..")).then_some(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_verbatim_prefixes_match_standard_drive_and_unc_paths() {
+        assert_eq!(
+            relative_path(
+                r"\\?\C:\Users\runneradmin\AppData\Local\Temp\proj",
+                "C:/Users/runneradmin/AppData/Local/Temp/proj/src/out.txt",
+            ),
+            Some("src/out.txt".into()),
+        );
+        assert_eq!(
+            relative_path(
+                r"\\?\UNC\server\share\proj",
+                r"\\server\share\proj\src\a.ts",
+            ),
+            Some("src/a.ts".into()),
+        );
+    }
 }

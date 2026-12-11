@@ -21,7 +21,9 @@ describe('native failures', () => {
       expect.objectContaining({
         _tag: 'TiaIo',
         cause: expect.any(Error),
-        message: expect.stringContaining('No such file or directory'),
+        message: expect.stringMatching(
+          /No such file or directory|cannot find the (?:file|path) specified/u,
+        ),
       }),
     )
   })
