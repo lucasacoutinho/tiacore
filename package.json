@@ -126,9 +126,9 @@
     "check:verus": "cargo verus verify -p tiacore-core",
     "test:ephyra": "ephyra check -- -p tiacore-ephyra --features coverage && ephyra test -p tiacore-ephyra --features coverage",
     "test:tear:rust": "npx tear test crates/tiacore-tear-host --runs 100",
-    "test:tear:ts": "npx tear test test/tear/runtime-lifecycle.tear.ts test/tear/artifact-lifecycle.tear.ts --runs 50",
-    "test:tear:pins": "node test/package/check-tear-pins.ts",
-    "test:tear": "npm run test:tear:rust && npm run test:tear:ts"
+    "test:tear:ts": "npx tear test test/tear/runtime-lifecycle.tear.ts test/tear/artifact-lifecycle.tear.ts test/tear/concurrent-store.tear.ts --runs 50",
+    "test:tear:pins": "node scripts/check-tear-pins.ts",
+    "test:tear": "npm run test:tear:pins && npm run test:tear:rust && npm run test:tear:ts"
   },
   "dependencies": {
     "istanbul-lib-coverage": "^3.2.2",
