@@ -1,6 +1,6 @@
 {
   "name": "@lucasacoutinho/tiacore",
-  "version": "3.0.0",
+  "version": "3.0.0-rc.1",
   "private": false,
   "description": "Runner-neutral test impact analysis for TypeScript, JavaScript, and browser test suites",
   "keywords": [

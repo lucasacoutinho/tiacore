@@ -5,7 +5,7 @@ follow Semantic Versioning.
 
 ## Unreleased
 
-## 3.0.0 - 2026-12-11
+## 3.0.0-rc.1 - 2026-12-11
 
 ### Changed
 
