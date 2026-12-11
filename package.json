@@ -118,7 +118,14 @@
     "prepare": "node prepare.mjs",
     "gate": "npm run fmt:check && npm run lint && npm run typecheck && npm run test && npm run check:architecture",
     "check:perf": "npm run build && vitest run --config vitest.perf.config.ts",
-    "bench": "npm run build && node --expose-gc test/perf/bench.ts"
+    "bench": "npm run build && node --expose-gc test/perf/bench.ts",
+    "check:rust": "cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --exclude tiacore-ephyra",
+    "check:anneal": "cargo anneal verify --manifest-path crates/tiacore-scalar/Cargo.toml --proof-dir proofs/anneal --receipt-out proofs/anneal/receipt.json",
+    "check:verus": "cargo verus verify -p tiacore-core",
+    "test:ephyra": "ephyra check -- -p tiacore-ephyra --features coverage && ephyra test -p tiacore-ephyra --features coverage",
+    "test:tear:rust": "npx tear test crates/tiacore-tear-host --runs 100",
+    "test:tear:ts": "npx tear test test/tear --runs 50",
+    "test:tear": "npm run test:tear:rust && npm run test:tear:ts"
   },
   "dependencies": {
     "istanbul-lib-coverage": "^3.2.2",
@@ -127,6 +134,7 @@
     "istanbul-reports": "^3.2.0"
   },
   "devDependencies": {
+    "@anomaly/tear": "0.3.0",
     "@arethetypeswrong/cli": "0.18.5",
     "@lucasacoutinho/archer": "0.3.0",
     "@napi-rs/cli": "3.12.0",
