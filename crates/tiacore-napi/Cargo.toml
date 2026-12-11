@@ -17,6 +17,8 @@ napi-derive = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tiacore-artifacts = { path = "../tiacore-artifacts" }
+tiacore-assurance = { path = "../tiacore-assurance" }
+tiacore-cli = { path = "../tiacore-cli" }
 tiacore-core = { path = "../tiacore-core" }
 tiacore-engine = { path = "../tiacore-engine" }
 tiacore-observe = { path = "../tiacore-observe" }
@@ -25,11 +27,15 @@ tiacore-store = { path = "../tiacore-store" }
 tiacore-wire = { path = "../tiacore-wire" }
 url = "2"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [build-dependencies]
 napi-build = "2"
 
 [dev-dependencies]
 napi = { version = "3", default-features = false, features = ["dyn-symbols"] }
+tempfile = "3"
 
 [lints.rust]
 unsafe_code = "allow"

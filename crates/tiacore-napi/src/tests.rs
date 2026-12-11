@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use tiacore_wire::TiaError;
 
-use crate::{artifacts, core, engine, native_error, store, wire};
+use crate::{artifacts, assurance, cli, core, engine, native_error, store, wire};
 
 #[test]
 fn path_rejections_match_the_typescript_discriminants() {
@@ -159,5 +159,233 @@ fn scheduler_honors_dependencies_and_resource_locks() {
     assert_eq!(
         output,
         json!([["setup", "independent"], ["uses-db", "dependent"]])
+    );
+}
+
+fn protocol_snapshot(phase: &str) -> Value {
+    json!({
+        "executedTestIds": ["suite"],
+        "generatedAt": "2026-12-11T00:00:00Z",
+        "graph": {
+            "complete": true, "environmentFingerprint": "env", "fingerprint": "fixture",
+            "observations": [], "protocolVersion": 1,
+            "suites": [{"adapter": "node", "file": "test.mjs", "id": "suite", "project": "fixture"}]
+        },
+        "kind": "protocol", "phase": phase,
+        "plan": {
+            "cached": [], "changedFiles": [], "mode": "full", "protocolVersion": 1,
+            "reason": "fixture", "reasons": {}, "resourceLocks": [], "selected": ["suite"]
+        },
+        "runner": "node:fixture", "schema": 1, "success": true,
+        "suiteOutcomes": {"suite": "passed"}
+    })
+}
+
+fn runtime_snapshot(phase: &str) -> Value {
+    let mut graph = store::empty_runtime_graph().unwrap();
+    graph["complete"] = json!(true);
+    json!({
+        "executedTestIds": [], "generatedAt": "2026-12-11T00:00:00Z", "graph": graph,
+        "phase": phase,
+        "plan": {
+            "affectedTestIds": [], "affectedTests": [],
+            "baseline": {"origin": "local", "reason": "fixture", "sha": "abc", "source": "git"},
+            "changedFiles": [], "decisions": [], "mode": "record", "reason": "fixture",
+            "replayedTests": 0, "wholeTestFiles": []
+        },
+        "runner": "vitest:fixture", "schema": 1, "success": true
+    })
+}
+
+#[test]
+fn compares_both_snapshot_kinds_as_verification_receipts() {
+    for (make_snapshot, unit) in [
+        (protocol_snapshot as fn(&str) -> Value, json!("suite")),
+        (runtime_snapshot, Value::Null),
+    ] {
+        let selective = make_snapshot("selective");
+        let mut full = make_snapshot("full");
+        let receipt = assurance::compare_verification_snapshots(json!({
+            "selective": selective, "full": full
+        }))
+        .unwrap();
+        assert_eq!(receipt["schema"], 2);
+        assert_eq!(receipt["verified"], true);
+        assert_eq!(receipt["success"], true);
+        assert_eq!(receipt["runners"][0]["unit"], unit);
+        assert_eq!(
+            assurance::format_verification_receipt(receipt).unwrap(),
+            "TIA verification succeeded"
+        );
+
+        full["success"] = json!(false);
+        let receipt = assurance::compare_verification_snapshots(json!({
+            "selective": selective, "full": full
+        }))
+        .unwrap();
+        assert_eq!(receipt["success"], false);
+        assert_eq!(receipt["phases"]["full"]["status"], 1);
+        assert_eq!(receipt["issues"][0]["code"], "full-run-failed");
+    }
+    assert!(assurance::compare_verification_snapshots(json!({
+        "selective": protocol_snapshot("full"), "full": protocol_snapshot("full")
+    }))
+    .is_err());
+}
+
+#[test]
+fn reads_only_valid_verification_snapshots() {
+    let snapshot = tempfile::NamedTempFile::new().unwrap();
+    let path = snapshot.path().to_str().unwrap().to_owned();
+    let expected = protocol_snapshot("selective");
+    std::fs::write(snapshot.path(), expected.to_string()).unwrap();
+    let read = assurance::read_verification_snapshot(path.clone()).unwrap();
+    assert_eq!(read["plan"], expected["plan"]);
+    assert_eq!(read["suiteOutcomes"], expected["suiteOutcomes"]);
+    std::fs::write(snapshot.path(), r#"{"phase":"selective","schema":99}"#).unwrap();
+    assert!(assurance::read_verification_snapshot(path).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn runs_verification_commands_for_both_phases() {
+    let fixture = tempfile::tempdir().unwrap();
+    for phase in ["selective", "full"] {
+        std::fs::write(
+            fixture.path().join(format!("{phase}.json")),
+            protocol_snapshot(phase).to_string(),
+        )
+        .unwrap();
+    }
+    let receipt = assurance::run_verification(json!({
+        "command": "sh", "cwd": fixture.path(), "output": "receipt.json",
+        "arguments": ["-c", r#"cp "$TIA_VERIFICATION_PHASE.json" "$TIA_VERIFICATION_SNAPSHOT_PATH""#]
+    }))
+    .unwrap();
+    assert_eq!(receipt["success"], true);
+    assert_eq!(receipt["accuracy"]["expectedTests"], 1);
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(fixture.path().join("receipt.json")).unwrap())
+            .unwrap();
+    assert_eq!(written, receipt);
+}
+
+#[cfg(unix)]
+#[test]
+fn runs_and_formats_adapter_certification() {
+    use tiacore_assurance::certify::spec::load_scenario_catalog;
+    use tiacore_wire::conformance::TiaAdapterCapabilityLevel;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let catalog = load_scenario_catalog(None).unwrap();
+    let scenarios = assurance::load_conformance_scenarios(None).unwrap();
+    assert_eq!(
+        scenarios.as_array().unwrap().len(),
+        catalog.scenarios().len()
+    );
+    let catalog_path = fixture.path().join("catalog.json");
+    std::fs::write(&catalog_path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+    assert_eq!(
+        assurance::load_conformance_scenarios(Some(catalog_path.to_str().unwrap().into())).unwrap(),
+        scenarios
+    );
+    let required = catalog.required_ids(TiaAdapterCapabilityLevel::StaticImpact, &[]);
+    let scenarios = catalog.scenarios().iter().filter(|item| required.contains(&item.id)).map(|item| {
+        let input = item.planner_input();
+        let evidence = json!({"graph": input.expected_graph, "plan": input.plan().unwrap()});
+        json!({
+            "id": item.id, "command": "sh", "fixture": item.id,
+            "arguments": ["-c", r#"test -s "$TIA_CERTIFICATION_SCENARIO_PATH" && printf '%s' "$1""#, "sh", evidence.to_string()]
+        })
+    }).collect::<Vec<_>>();
+    let receipt = assurance::certify_adapter(json!({
+        "adapter": "fixture", "capabilityLevel": "static-impact", "root": fixture.path(),
+        "runner": {"name": "node", "version": "1.0.0"}, "scenarios": scenarios,
+        "selectionGranularity": "test-file", "sourceRevision": "0123456789abcdef"
+    }))
+    .unwrap();
+    assert_eq!(receipt["contractVersion"], 1);
+    let judgment = assurance::certify_adapter_receipt(receipt.clone()).unwrap();
+    assert_eq!(judgment["passedScenarios"], required.len());
+    let formatted = assurance::format_certification_receipt(receipt.clone()).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&formatted).unwrap(), receipt);
+    let parsed = assurance::parse_certification_receipt(receipt).unwrap();
+    let actual: Vec<_> = parsed["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|scenario| scenario["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(actual, required);
+    assert!(assurance::parse_certification_receipt(json!({"contractVersion": 99})).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn loads_workspace_config_and_runs_dependencies_before_dependents() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("packages");
+    std::fs::create_dir(&root).unwrap();
+    let path = fixture.path().join("workspace.json");
+    std::fs::write(&path, json!({
+        "root": "packages", "packages": [
+            {"id": "verify", "command": "sh", "dependsOn": ["build"], "arguments": ["-c", "test -f built"]},
+            {"id": "build", "command": "sh", "arguments": ["-c", "touch built"]}
+        ]
+    }).to_string()).unwrap();
+    let config = assurance::load_workspace_config(path.to_str().unwrap().into()).unwrap();
+    assert_eq!(config["root"], json!(root));
+    let receipt = assurance::run_workspace(config).unwrap();
+    assert_eq!(receipt["success"], true);
+    assert_eq!(receipt["lanes"][0]["id"], "verify");
+    assert_eq!(receipt["lanes"][0]["status"], "passed");
+    let text = assurance::format_workspace_receipt(receipt.clone()).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), receipt);
+}
+
+#[test]
+fn cli_captures_help_versions_and_usage_errors() {
+    let capture = Some(json!({"capture": true}));
+    let version = cli::run_cli(vec!["--version".into()], capture.clone()).unwrap();
+    assert_eq!(
+        version,
+        json!({"exitCode": 0, "stdout": format!("{}\n", tiacore_cli::VERSION), "stderr": ""})
+    );
+    let help = cli::run_cli(vec!["artifacts".into(), "--help".into()], capture.clone()).unwrap();
+    assert_eq!(help["exitCode"], 0);
+    assert!(help["stdout"].as_str().unwrap().contains("promote"));
+    let error = cli::run_cli(vec!["--unknown-option".into()], capture).unwrap();
+    assert_eq!(error["exitCode"], 1);
+    assert_eq!(error["stdout"], "");
+    assert!(error["stderr"]
+        .as_str()
+        .unwrap()
+        .contains("--unknown-option"));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_passes_isolated_stdin_cwd_and_environment_to_runner() {
+    let fixture = tempfile::tempdir().unwrap();
+    let config = fixture.path().join("test-workspace.json");
+    std::fs::write(&config, json!({"lanes": [{
+        "id": "read", "command": "sh",
+        "arguments": ["-c", r#"read -r input && printf '%s/%s\n' "$TIA_NAPI_FIXTURE" "$input" && printf 'runner stderr\n' >&2"#]
+    }]}).to_string()).unwrap();
+    let receipt = cli::run_cli(
+        vec!["run".into(), "--config".into(), "test-workspace.json".into()],
+        Some(json!({"cwd": fixture.path(), "env": {"TIA_NAPI_FIXTURE": "café"}, "stdin": "payload\n"})),
+    )
+    .unwrap();
+    assert_eq!(receipt["exitCode"], 0);
+    assert!(receipt["stdout"]
+        .as_str()
+        .unwrap()
+        .starts_with("café/payload\n"));
+    assert_eq!(receipt["stderr"], "runner stderr\n");
+    assert_ne!(std::env::current_dir().unwrap(), fixture.path());
+    assert_ne!(
+        std::env::var("TIA_NAPI_FIXTURE").ok().as_deref(),
+        Some("café")
     );
 }

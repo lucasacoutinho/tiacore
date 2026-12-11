@@ -1,4 +1,6 @@
 pub mod artifacts;
+pub mod assurance;
+pub mod cli;
 pub mod core;
 pub mod engine;
 pub mod observe;
@@ -26,6 +28,20 @@ fn native_error(error: TiaError) -> Error {
 
 fn invalid(message: impl Into<String>) -> Error {
     native_error(TiaError::Invalid(message.into()))
+}
+
+fn io_error(error: impl std::fmt::Display) -> Error {
+    native_error(TiaError::Io {
+        message: error.to_string(),
+    })
+}
+
+async fn blocking<T: Send + 'static>(
+    task: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    napi::bindgen_prelude::spawn_blocking(task)
+        .await
+        .map_err(|error| Error::new(Status::GenericFailure, error.to_string()))?
 }
 
 fn decode<T: DeserializeOwned>(value: Value, label: &str) -> Result<T> {
