@@ -119,4 +119,25 @@ describe('verification selection audit', () => {
       'src/b.ts',
     ])
   })
+
+  test('baseline evidence preserves a changed source whose last dependency was removed', () => {
+    const post = suite()
+    post.edges['test/example.test.ts'] = ['test/example.test.ts']
+    post.testEdges['case'] = {
+      file: 'test/example.test.ts',
+      files: ['test/example.test.ts'],
+    }
+    const selective = exampleSnapshot('selective', post)
+    selective.baseline = {
+      edges: suite().edges,
+      testEdges: suite().testEdges,
+    }
+    selective.plan.changedFiles = ['src/example.ts', 'test/example.test.ts']
+    selective.executedTestIds = ['case']
+
+    const result = compareSnapshots(selective, exampleSnapshot('full', post))
+    expect(result.verified).toBe(true)
+    expect(result.selection?.expectedTestIds).toEqual(['case'])
+    expect(result.selection?.missedTestIds).toEqual([])
+  })
 })

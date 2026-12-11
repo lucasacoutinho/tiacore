@@ -6,7 +6,7 @@ use crate::{
     artifacts::TiaArtifactId,
     decode,
     protocol::{TiaImpactGraph, TiaImpactPlan},
-    runtime_graph::{BaselineSource, TiaRuntimeGraph},
+    runtime_graph::{BaselineSource, TestEdgeRecord, TiaRuntimeGraph},
 };
 
 pub const TIA_VERIFICATION_SNAPSHOT_VERSION: u8 = 1;
@@ -31,9 +31,24 @@ pub enum ProtocolSnapshotKind {
     Protocol,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TiaVerificationBaselineEvidence {
+    pub edges: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_test_ids: Vec<String>,
+    pub test_edges: BTreeMap<String, TestEdgeRecord>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TiaVerificationSnapshot {
+    #[serde(
+        default,
+        deserialize_with = "decode::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub baseline: Option<TiaVerificationBaselineEvidence>,
     pub executed_test_ids: Vec<String>,
     pub generated_at: String,
     #[serde(deserialize_with = "decode::object")]

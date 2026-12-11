@@ -126,11 +126,8 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: npm ci
-      - run: npm install --no-save --ignore-scripts @anomaly/tear@0.3.0
       - run: npm run build
-      - run: npx tear test crates/tiacore-tear-host --runs 100
-      - run: npx tear test --runs 50
-        working-directory: test/tear
+      - run: npm run test:tear
 
   build-native:
     name: Native build / ${{ matrix.target }}

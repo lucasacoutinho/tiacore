@@ -95,6 +95,7 @@ fn runtime_snapshot(cases: &[Case], full: bool) -> TiaVerificationSnapshot {
         .values()
         .all(|result| result.state != CachedTestState::Failed);
     TiaVerificationSnapshot {
+        baseline: None,
         executed_test_ids: ids_matching(cases, |case| full || case.selected),
         generated_at: TIMESTAMP.into(),
         graph: TiaRuntimeGraph {

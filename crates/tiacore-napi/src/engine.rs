@@ -51,8 +51,9 @@ use tiacore_wire::{
     },
     verification::{
         ProtocolSnapshotKind, RunPlanBaseline, RunPlanBaselineOrigin,
-        TiaProtocolVerificationSnapshot, TiaReplayRunEvent, TiaSuiteOutcome, TiaVerificationPhase,
-        TiaVerificationSnapshot, TIA_VERIFICATION_SNAPSHOT_VERSION,
+        TiaProtocolVerificationSnapshot, TiaReplayRunEvent, TiaSuiteOutcome,
+        TiaVerificationBaselineEvidence, TiaVerificationPhase, TiaVerificationSnapshot,
+        TIA_VERIFICATION_SNAPSHOT_VERSION,
     },
 };
 
@@ -594,6 +595,8 @@ pub fn evaluate_coverage_thresholds(input: Value) -> Result<Value> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SnapshotInput {
+    #[serde(default)]
+    baseline: Option<TiaVerificationBaselineEvidence>,
     #[serde(alias = "executed")]
     executed_test_ids: Vec<String>,
     generated_at: Option<String>,
@@ -643,6 +646,7 @@ pub fn build_verification_snapshot(env: &Env, input: Value) -> Result<Unknown<'_
             encode_js(
                 env,
                 TiaVerificationSnapshot {
+                    baseline: input.baseline,
                     executed_test_ids,
                     generated_at,
                     graph,

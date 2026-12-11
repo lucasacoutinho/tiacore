@@ -124,7 +124,7 @@
     "check:verus": "cargo verus verify -p tiacore-core",
     "test:ephyra": "ephyra check -- -p tiacore-ephyra --features coverage && ephyra test -p tiacore-ephyra --features coverage",
     "test:tear:rust": "npx tear test crates/tiacore-tear-host --runs 100",
-    "test:tear:ts": "npx tear test test/tear --runs 50",
+    "test:tear:ts": "npx tear test test/tear/runtime-lifecycle.tear.ts test/tear/artifact-lifecycle.tear.ts --runs 50",
     "test:tear": "npm run test:tear:rust && npm run test:tear:ts"
   },
   "dependencies": {

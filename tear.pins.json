@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "runner": "vitest",
+  "outDir": "tests/tear-regressions",
+  "pins": [
+    {
+      "id": "verify-dropped-edge-baseline",
+      "kind": "property",
+      "file": "test/tear/runtime-lifecycle.tear.ts",
+      "token": "tpbt1_VFBCVAED9TQ9MPPtVj0FAAABAAAAAAAAAwAAAAAAAAEAAAAAAAgWAAAAAAAVFgAAAAAhFX_Y",
+      "test": "runtime_selection_lifecycle",
+      "title": "verification retains baseline edge when last dependency is removed"
+    }
+  ]
+}

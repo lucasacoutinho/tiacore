@@ -1,15 +1,23 @@
 // Receipts and snapshots of `tiacore verify`.
 import type { TiaImpactGraph, TiaImpactPlan } from './protocol.ts'
 import type { TiaReplayRunEvent } from './replay.ts'
-import type { TiaRuntimeGraph } from './runtime.ts'
+import type { TiaRuntimeGraph, TiaTestEdge } from './runtime.ts'
 
 export const TIA_VERIFICATION_RECEIPT_VERSION = 2 as const
 export const TIA_VERIFICATION_SNAPSHOT_VERSION = 1 as const
 
 export type TiaVerificationPhase = 'full' | 'selective'
 
+/** Prior graph dependency and failure evidence seen before a selective run updated the graph. */
+export interface TiaVerificationBaselineEvidence {
+  edges: Record<string, string[]>
+  failedTestIds?: string[]
+  testEdges: Record<string, TiaTestEdge>
+}
+
 /** What a test-granular runner writes: a runtime graph and its replay plan. */
 export interface TiaVerificationSnapshot {
+  baseline?: TiaVerificationBaselineEvidence
   executedTestIds: string[]
   generatedAt: string
   graph: TiaRuntimeGraph

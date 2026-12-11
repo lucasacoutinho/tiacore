@@ -11,7 +11,7 @@ use tiacore_wire::{
     runtime_graph::{CachedTestState, TiaRuntimeGraph},
     verification::{
         ProtocolSnapshotKind, TiaProtocolVerificationSnapshot, TiaReplayRunEvent, TiaSuiteOutcome,
-        TiaVerificationPhase, TIA_VERIFICATION_SNAPSHOT_VERSION,
+        TiaVerificationBaselineEvidence, TiaVerificationPhase, TIA_VERIFICATION_SNAPSHOT_VERSION,
     },
     TiaError,
 };
@@ -95,6 +95,8 @@ pub struct VerificationSnapshotInput<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RuntimeSnapshot<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baseline: Option<TiaVerificationBaselineEvidence>,
     executed_test_ids: Vec<String>,
     generated_at: String,
     phase: TiaVerificationPhase,
@@ -105,6 +107,24 @@ struct RuntimeSnapshot<'a> {
     graph: &'a TiaRuntimeGraph,
 }
 
+fn baseline_evidence(plan: &RunPlan) -> Option<TiaVerificationBaselineEvidence> {
+    let prior = plan.graph.as_ref()?;
+    let failed_test_ids = sorted_unique(
+        prior
+            .results
+            .values()
+            .filter(|result| {
+                result.state == CachedTestState::Failed && !result.id.starts_with("module:")
+            })
+            .map(|result| result.id.clone()),
+    );
+    Some(TiaVerificationBaselineEvidence {
+        edges: prior.edges.clone(),
+        failed_test_ids,
+        test_edges: prior.test_edges.clone(),
+    })
+}
+
 pub fn write_verification_snapshot(
     input: VerificationSnapshotInput<'_>,
 ) -> Result<Option<PathBuf>, TiaError> {
@@ -112,6 +132,7 @@ pub fn write_verification_snapshot(
         return Ok(None);
     };
     let snapshot = RuntimeSnapshot {
+        baseline: baseline_evidence(input.plan),
         executed_test_ids: sorted_unique(
             input
                 .executed_test_ids

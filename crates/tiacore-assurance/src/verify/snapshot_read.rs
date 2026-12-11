@@ -14,8 +14,9 @@ use tiacore_wire::{
     protocol::{parse_impact_graph, TiaImpactPlan},
     verification::{
         ProtocolSnapshotKind, RuntimeSnapshotKind, TiaPhaseSnapshot,
-        TiaProtocolVerificationSnapshot, TiaReplayRunEvent, TiaSuiteOutcome, TiaVerificationPhase,
-        TiaVerificationSnapshot, TIA_VERIFICATION_SNAPSHOT_VERSION,
+        TiaProtocolVerificationSnapshot, TiaReplayRunEvent, TiaSuiteOutcome,
+        TiaVerificationBaselineEvidence, TiaVerificationPhase, TiaVerificationSnapshot,
+        TIA_VERIFICATION_SNAPSHOT_VERSION,
     },
     TiaError,
 };
@@ -109,8 +110,13 @@ pub fn read_snapshot(value: &Value, phase: TiaVerificationPhase) -> Option<TiaPh
                 decision.as_object()?;
             }
             let plan = TiaReplayRunEvent::deserialize(plan).ok()?;
+            let prior = match object.get("baseline") {
+                None => None,
+                Some(value) => Some(TiaVerificationBaselineEvidence::deserialize(value).ok()?),
+            };
             Some(TiaPhaseSnapshot::Runtime(Box::new(
                 TiaVerificationSnapshot {
+                    baseline: prior,
                     executed_test_ids,
                     generated_at,
                     graph: parse_artifact_graph(source)?,

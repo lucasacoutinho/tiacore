@@ -97,6 +97,54 @@ fn runtime_compares_dependency_paths_independent_of_their_order() {
 }
 
 #[test]
+fn runtime_preserves_removed_dependencies_from_baseline_evidence() {
+    let mut selective = runtime(Selective);
+    let mut full = runtime(Full);
+    for snapshot in [&mut selective, &mut full] {
+        snapshot["graph"]["results"]["other"] = json!({
+            "file": "test/other.test.ts",
+            "fullName": "other",
+            "id": "other",
+            "state": "passed",
+        });
+        snapshot["graph"]["edges"]["test/example.test.ts"] = json!(["test/example.test.ts"]);
+        snapshot["graph"]["edges"]["test/other.test.ts"] =
+            json!(["src/other.ts", "test/other.test.ts"]);
+        snapshot["graph"]["testEdges"]["case"]["files"] = json!(["test/example.test.ts"]);
+        snapshot["graph"]["testEdges"]["other"] = json!({
+            "file": "test/other.test.ts",
+            "files": ["src/other.ts", "test/other.test.ts"],
+        });
+    }
+    selective["baseline"] = json!({
+        "edges": {
+            "test/example.test.ts": ["src/example.ts", "test/example.test.ts"],
+            "test/other.test.ts": ["src/other.ts", "test/other.test.ts"],
+        },
+        "testEdges": {
+            "case": {
+                "file": "test/example.test.ts",
+                "files": ["src/example.ts", "test/example.test.ts"],
+            },
+            "other": {
+                "file": "test/other.test.ts",
+                "files": ["src/other.ts", "test/other.test.ts"],
+            },
+        },
+    });
+    selective["plan"]["changedFiles"] = json!(["src/example.ts", "test/example.test.ts"]);
+    selective["executedTestIds"] = json!(["case"]);
+    full["executedTestIds"] = json!(["case", "other"]);
+
+    let result = runtime_compare(&selective, &full);
+    assert!(result.verified, "{:?}", result.issues);
+    let selection = result.selection.unwrap();
+    assert_eq!(selection.expected_test_ids, ["case"]);
+    assert!(selection.missed_test_ids.is_empty());
+    assert!(selection.unnecessary_test_ids.is_empty());
+}
+
+#[test]
 fn runtime_missed_cases_follow_both_graphs_and_strict_planning() {
     for change in ["src/example.ts", "src/unknown.ts", "package.json"] {
         let mut selective = runtime(Selective);

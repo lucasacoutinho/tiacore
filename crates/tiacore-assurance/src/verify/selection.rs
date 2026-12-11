@@ -19,13 +19,16 @@ fn runnable(result: &CachedTestResult) -> bool {
     result.state != CachedTestState::Skipped && !result.id.starts_with("module:")
 }
 
-fn evidence_graph(selective: &TiaRuntimeGraph, full: &TiaRuntimeGraph) -> TiaRuntimeGraph {
-    let mut graph = full.clone();
-    for (file, sources) in &selective.edges {
+fn merge_edges(
+    graph: &mut TiaRuntimeGraph,
+    edges: &std::collections::BTreeMap<String, Vec<String>>,
+    test_edges: &std::collections::BTreeMap<String, tiacore_wire::runtime_graph::TestEdgeRecord>,
+) {
+    for (file, sources) in edges {
         let current = graph.edges.entry(file.clone()).or_default();
         *current = sorted_unique(current.drain(..).chain(sources.iter().cloned()));
     }
-    for (id, edge) in &selective.test_edges {
+    for (id, edge) in test_edges {
         graph
             .test_edges
             .entry(id.clone())
@@ -35,12 +38,31 @@ fn evidence_graph(selective: &TiaRuntimeGraph, full: &TiaRuntimeGraph) -> TiaRun
             })
             .or_insert_with(|| edge.clone());
     }
+}
+
+fn evidence_graph(selective: &TiaVerificationSnapshot, full: &TiaRuntimeGraph) -> TiaRuntimeGraph {
+    let mut graph = full.clone();
+    if let Some(baseline) = &selective.baseline {
+        merge_edges(&mut graph, &baseline.edges, &baseline.test_edges);
+    }
+    merge_edges(
+        &mut graph,
+        &selective.graph.edges,
+        &selective.graph.test_edges,
+    );
+    let baseline_failed: HashSet<&str> = selective
+        .baseline
+        .iter()
+        .flat_map(|baseline| baseline.failed_test_ids.iter().map(String::as_str))
+        .collect();
     for (id, result) in &mut graph.results {
         if runnable(result)
-            && selective
-                .results
-                .get(id)
-                .is_some_and(|test| test.state == CachedTestState::Failed)
+            && (baseline_failed.contains(id.as_str())
+                || selective
+                    .graph
+                    .results
+                    .get(id)
+                    .is_some_and(|test| test.state == CachedTestState::Failed))
         {
             result.state = CachedTestState::Failed;
         } else if result.state == CachedTestState::Failed {
@@ -67,7 +89,7 @@ pub fn audit_verification_selection(
         .values()
         .map(|test| test.file.as_str())
         .collect();
-    let graph = evidence_graph(&selective.graph, &full.graph);
+    let graph = evidence_graph(selective, &full.graph);
     let plan = plan_runtime_changes(
         &RuntimePlanInput {
             baseline: &RunPlanBaseline {
