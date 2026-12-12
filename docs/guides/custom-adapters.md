@@ -3,7 +3,12 @@
 `@lucasacoutinho/tiacore/adapter` is the supported boundary for a JavaScript or
 TypeScript test runner that needs runtime test-case selection and cached
 outcomes. Adapter code imports only this package entry point and constructs the
-runner through `tia()`.
+runner through `tia()`. The discovery and execution callbacks accept plain
+values or Promises. `runner.run()` returns a Promise of `TiaAdapterResult`. The
+adapter calls the native engine for planning and commits.
+
+In the example, `discoverAcmeTests` and `runAcme` call the test runner you are
+adapting.
 
 ```ts
 import {
@@ -26,7 +31,7 @@ const runner = tia(
       }
     },
 
-    async execute({ plan, root, tests, wholeTestFiles }) {
+    async execute({ root, tests, wholeTestFiles }) {
       const nativeResults = await runAcme({
         root,
         tests,
@@ -81,10 +86,10 @@ the run declares in `fullyExecutedFiles`: that test no longer exists, and the
 commit removes its stale result. `files` is the runtime dependency set reached
 by that test. Set `complete` only when discovery and the native runner finished
 without losing results. Declare a file in `fullyExecutedFiles` only when every
-test it currently contains ran; otherwise a removed test's earlier failure could
-disappear. Missing observations, duplicate IDs, invalid paths, or incomplete
-execution prevent graph commit. Failed observations are committed so they are
-forced to rerun next time.
+test it currently contains ran. Reporting a partially executed file as complete
+can hide an earlier failure. Missing observations, duplicate IDs, invalid paths,
+or incomplete execution prevent graph commit. Failed observations are committed
+so they are forced to rerun next time.
 
 The adapter owns native workers, filters, retries, and process management. TIA
 owns baseline comparison, conservative fallback, cached failures, artifact

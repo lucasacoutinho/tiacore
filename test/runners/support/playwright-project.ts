@@ -12,15 +12,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import * as NodeServices from '@effect/platform-node/NodeServices'
-import * as Effect from 'effect/Effect'
-import * as Layer from 'effect/Layer'
-import * as ManagedRuntime from 'effect/ManagedRuntime'
 import { chromium } from 'playwright'
 
+import { readRuntimeGraph } from '../../../src/native/store.ts'
 import type { TiaRuntimeGraph } from '../../../src/core/runtime.ts'
-import { GraphStore } from '../../../src/engine/ports.ts'
-import { GraphStoreLive } from '../../../src/engine/state/graph-store.ts'
 import { commit, init } from '../../engine/support/repos.ts'
 
 export const packageRoot = resolve(
@@ -96,24 +91,10 @@ export function runNode(
   }
 }
 
-const runtime = ManagedRuntime.make(
-  Layer.mergeAll(GraphStoreLive).pipe(Layer.provideMerge(NodeServices.layer)),
-)
-
 /** The graph a lane stored under `<root>/.tia/<lane>`, or null. */
 export async function storedGraph(
   root: string,
   lane = 'playwright',
 ): Promise<TiaRuntimeGraph | null> {
-  const stored = await runtime.runPromise(
-    Effect.gen(function* () {
-      const store = yield* GraphStore
-      return yield* store.read(join(root, '.tia', lane))
-    }),
-  )
-  return stored.graph
-}
-
-export function disposeGraphReader(): Promise<void> {
-  return runtime.dispose()
+  return readRuntimeGraph(join(root, '.tia', lane)).graph
 }

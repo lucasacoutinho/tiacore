@@ -1,12 +1,12 @@
-import * as Schema from 'effect/Schema'
+import { Ajv } from 'ajv'
 
 import { exactMedian, mad, minimum } from './stats.ts'
 
 // Measurements, summaries and the comparison rule of `npm run bench`
 // (test/perf/bench.ts). Every metric is a cost: smaller is better.
 
-const UnitSchema = Schema.Literals(['count', 'ms', 'ms/test', 'x'])
-export type Unit = typeof UnitSchema.Type
+const units = ['count', 'ms', 'ms/test', 'x'] as const
+export type Unit = (typeof units)[number]
 
 export interface Observation {
   readonly unit: Unit
@@ -42,40 +42,35 @@ export function versus(
   }
 }
 
-// A saved run is user input (a file chosen with --compare), so it is decoded.
-const MetricSchema = Schema.Struct({
-  /** One value per round, in round order, as measured (never rounded). */
-  samples: Schema.Array(Schema.Finite),
-  unit: UnitSchema,
-})
-const WorkloadSchema = Schema.Struct({
-  metrics: Schema.Record(Schema.String, MetricSchema),
-  rounds: Schema.Int,
-  /** Wall-clock seconds the workload took, setup and warm-up included. */
-  seconds: Schema.Finite,
-})
-const MetaSchema = Schema.Struct({
-  arch: Schema.String,
-  commit: Schema.NullOr(Schema.String),
-  cpus: Schema.Int,
-  createdAt: Schema.String,
-  dirty: Schema.Boolean,
-  legacyVersion: Schema.String,
-  node: Schema.String,
-  platform: Schema.String,
-  rounds: Schema.Int,
-  version: Schema.String,
-})
-const RunSchema = Schema.Struct({
-  meta: MetaSchema,
-  schema: Schema.Literal(1),
-  workloads: Schema.Record(Schema.String, WorkloadSchema),
-})
+export interface MetricRecord {
+  readonly samples: readonly number[]
+  readonly unit: Unit
+}
 
-export type MetricRecord = typeof MetricSchema.Type
-export type WorkloadRecord = typeof WorkloadSchema.Type
-export type BenchMeta = typeof MetaSchema.Type
-export type BenchRecord = typeof RunSchema.Type
+export interface WorkloadRecord {
+  readonly metrics: Readonly<Record<string, MetricRecord>>
+  readonly rounds: number
+  readonly seconds: number
+}
+
+export interface BenchMeta {
+  readonly arch: string
+  readonly commit: string | null
+  readonly cpus: number
+  readonly createdAt: string
+  readonly dirty: boolean
+  readonly legacyVersion: string
+  readonly node: string
+  readonly platform: string
+  readonly rounds: number
+  readonly version: string
+}
+
+export interface BenchRecord {
+  readonly meta: BenchMeta
+  readonly schema: 1
+  readonly workloads: Readonly<Record<string, WorkloadRecord>>
+}
 
 export interface Summary {
   readonly mad: number
@@ -96,17 +91,17 @@ export function collect(
   rounds: readonly RoundResult[],
 ): Record<string, MetricRecord> {
   const samples = new Map<string, number[]>()
-  const units = new Map<string, Unit>()
+  const unitsByMetric = new Map<string, Unit>()
   for (const round of rounds) {
     for (const [name, observation] of Object.entries(round)) {
       if (!Number.isFinite(observation.value)) {
         throw new Error(`metric ${name} measured ${observation.value}`)
       }
-      const known = units.get(name)
+      const known = unitsByMetric.get(name)
       if (known !== undefined && known !== observation.unit) {
         throw new Error(`metric ${name} changed unit from ${known}`)
       }
-      units.set(name, observation.unit)
+      unitsByMetric.set(name, observation.unit)
       const values = samples.get(name) ?? []
       values.push(observation.value)
       samples.set(name, values)
@@ -114,7 +109,7 @@ export function collect(
   }
   const metrics: Record<string, MetricRecord> = {}
   for (const [name, values] of samples) {
-    metrics[name] = { samples: values, unit: units.get(name) ?? 'ms' }
+    metrics[name] = { samples: values, unit: unitsByMetric.get(name) ?? 'ms' }
   }
   return metrics
 }
@@ -306,9 +301,61 @@ export function renderComparison(
   }
 }
 
-const decodeRun = Schema.decodeUnknownSync(RunSchema)
+const object = (properties: Record<string, object>) => ({
+  type: 'object',
+  properties,
+  required: Object.keys(properties),
+})
+
+const string = { type: 'string' }
+const integer = {
+  type: 'integer',
+  minimum: Number.MIN_SAFE_INTEGER,
+  maximum: Number.MAX_SAFE_INTEGER,
+}
+const number = { type: 'number' }
+const metric = object({
+  samples: { type: 'array', items: number },
+  unit: { enum: units },
+})
+const workload = object({
+  metrics: { type: 'object', additionalProperties: metric },
+  rounds: integer,
+  seconds: number,
+})
+
+const decodeRun = new Ajv().compile<BenchRecord>(
+  object({
+    meta: object({
+      arch: string,
+      commit: { anyOf: [string, { type: 'null' }] },
+      cpus: integer,
+      createdAt: string,
+      dirty: { type: 'boolean' },
+      legacyVersion: string,
+      node: string,
+      platform: string,
+      rounds: integer,
+      version: string,
+    }),
+    schema: { const: 1 },
+    workloads: { type: 'object', additionalProperties: workload },
+  }),
+)
 
 /** Reads a saved run; throws when the text is not one. */
 export function parseRun(text: string): BenchRecord {
-  return decodeRun(JSON.parse(text))
+  const value: unknown = JSON.parse(text)
+  if (decodeRun(value)) return value
+  const error = decodeRun.errors?.[0]
+  if (error?.keyword === 'required')
+    throw new Error(
+      `Missing key at ${error.instancePath || '/'}: ${error.message}`,
+    )
+  if (error?.keyword === 'type' && error.params['type'] === 'object') {
+    throw new Error(`Expected object at ${error.instancePath || '/'}`)
+  }
+  throw new Error(
+    `Invalid benchmark run at ${error?.instancePath || '/'}: ${error?.message}`,
+  )
 }

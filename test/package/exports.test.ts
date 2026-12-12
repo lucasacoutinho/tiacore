@@ -16,8 +16,10 @@ const manifest: Manifest = JSON.parse(
 const v1: Pick<Manifest, 'exports'> = JSON.parse(
   readFileSync(new URL('node_modules/tiacore-v1/package.json', root), 'utf8'),
 )
+const REMOVED_V1_SUBPATHS = new Set(['./gradle', './k6', './maestro'])
 const v1Subpaths = Object.keys(v1.exports).filter(
-  (subpath) => subpath !== './package.json',
+  (subpath) =>
+    subpath !== './package.json' && !REMOVED_V1_SUBPATHS.has(subpath),
 )
 
 function entryFile(subpath: string): string {
@@ -35,13 +37,13 @@ async function exportedNames(subpath: string): Promise<string[]> {
 }
 
 describe('public exports', () => {
-  test('keeps every 1.x subpath', () => {
+  test('keeps every retained 1.x TypeScript/JavaScript subpath', () => {
     expect(Object.keys(manifest.exports).toSorted()).toEqual(
       [...v1Subpaths, './package.json'].toSorted(),
     )
   })
 
-  test('keeps every 1.x runtime export', async () => {
+  test('keeps every retained 1.x runtime export', async () => {
     const missing: string[] = []
     for (const subpath of v1Subpaths) {
       const specifier =

@@ -4,7 +4,7 @@ import { describe, expect, test } from 'vitest'
 import {
   CoverageTemplates,
   instrumentationHash,
-} from '../../../src/engine/coverage/templates.ts'
+} from '../../../src/runners/shared/coverage-templates.ts'
 import { legacy } from '../../support/legacy.ts'
 
 // Windows Istanbul coverage paths through CoverageTemplates, compared with 1.x.

@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import type { CachedTestResult } from '../../src/core/runtime.ts'
-import { runPromise } from '../../src/host/runtime.ts'
+
 import {
   observeBunCachedCases,
   observeBunFiles,
@@ -129,7 +129,7 @@ describe('bun observation of recorded files', () => {
         xml: report(testCase('a', 2, SKIPPED), testCase('b', 3, SKIPPED)),
       },
     })
-    const observed = await runPromise(observeBunFiles(bun.context, [bun.file]))
+    const observed = await observeBunFiles(bun.context, [bun.file])
     expect(observed.complete).toBe(true)
     expect(observed.observations.map((item) => item.id)).toEqual([
       MODULE_FAILURE,
@@ -161,7 +161,7 @@ describe('bun observation of recorded files', () => {
         ),
       },
     })
-    const observed = await runPromise(observeBunFiles(bun.context, [bun.file]))
+    const observed = await observeBunFiles(bun.context, [bun.file])
     expect(observed.observations.map((item) => [item.id, item.state])).toEqual([
       [`${FILE}:2:same`, 'passed'],
       [`${FILE}:4:g same`, 'passed'],
@@ -180,7 +180,7 @@ describe('bun observation of recorded files', () => {
       '^parked later$': { code: 0, xml: everythingSkipped },
       'a^': { code: 0, xml: everythingSkipped },
     })
-    const observed = await runPromise(observeBunFiles(bun.context, [bun.file]))
+    const observed = await observeBunFiles(bun.context, [bun.file])
     expect(observed.observations.map((item) => [item.id, item.state])).toEqual([
       [MODULE_FAILURE, 'failed'],
     ])
@@ -195,7 +195,7 @@ describe('bun observation of recorded files', () => {
         xml: report(testCase('tab&#9;here', 2, SKIPPED)),
       },
     })
-    const observed = await runPromise(observeBunFiles(bun.context, [bun.file]))
+    const observed = await observeBunFiles(bun.context, [bun.file])
     expect(
       observed.observations.map((item) => [item.id, item.fullName, item.state]),
     ).toEqual([[`${FILE}:2:tab\there`, 'tab\there', 'passed']])
@@ -215,9 +215,10 @@ describe('bun replay of cached cases', () => {
         xml: report(testCase('a', 2, SKIPPED), testCase('b', 3)),
       },
     })
-    const observed = await runPromise(
-      observeBunCachedCases(bun.context, [cached('a', 2), cached('b', 3)]),
-    )
+    const observed = await observeBunCachedCases(bun.context, [
+      cached('a', 2),
+      cached('b', 3),
+    ])
     expect(observed.complete).toBe(true)
     expect(observed.observations.map((item) => item.id)).toEqual([
       MODULE_FAILURE,
@@ -232,9 +233,9 @@ describe('bun replay of cached cases', () => {
         xml: report(group('parked', 2, testCase('later', 3, SKIPPED))),
       },
     })
-    const observed = await runPromise(
-      observeBunCachedCases(bun.context, [cached('gone', 5)]),
-    )
+    const observed = await observeBunCachedCases(bun.context, [
+      cached('gone', 5),
+    ])
     expect(observed.observations.map((item) => [item.id, item.state])).toEqual([
       [MODULE_FAILURE, 'failed'],
     ])
@@ -247,9 +248,7 @@ describe('bun replay of cached cases', () => {
         xml: `<testsuites><testsuite name="${FILE}"><testcase name="a" file="${FILE}" line="2" /><testcase name="b" fi`,
       },
     })
-    const observed = await runPromise(
-      observeBunCachedCases(bun.context, [cached('a', 2)]),
-    )
+    const observed = await observeBunCachedCases(bun.context, [cached('a', 2)])
     expect(observed.observations.map((item) => [item.id, item.state])).toEqual([
       [MODULE_FAILURE, 'failed'],
     ])
@@ -265,9 +264,9 @@ describe('bun replay of cached cases', () => {
         ),
       },
     })
-    const observed = await runPromise(
-      observeBunCachedCases(bun.context, [cached('same', 5)]),
-    )
+    const observed = await observeBunCachedCases(bun.context, [
+      cached('same', 5),
+    ])
     expect(observed.observations.map((item) => [item.id, item.state])).toEqual([
       [`${FILE}:5:same`, 'passed'],
     ])

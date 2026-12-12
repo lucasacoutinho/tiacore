@@ -1,31 +1,24 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, relative, resolve } from 'node:path'
 
-import * as Effect from 'effect/Effect'
-
-import { byCodeUnit } from '../../core/canonical.ts'
+import { byCodeUnit } from '../../native/core.ts'
 import type { RunPlan } from '../../core/runtime.ts'
 import {
   TIA_EVIDENCE_DIRECTORY_ENV,
   TIA_EVIDENCE_HEADER_ENV,
 } from '../../evidence/index.ts'
-import { CoreRun } from '../../engine/core-run.ts'
+import { CoreRun } from '../../native/core.ts'
+import type { TiaFrameworkOptions } from '../../core/framework.ts'
 import {
-  frameworkAdapters,
   frameworkFingerprint,
-} from '../../engine/edges/index.ts'
-import { resolveFrameworkEdges } from '../../engine/edges/resolve.ts'
-import { formatRunPlanDetails } from '../../engine/explain.ts'
-import { slash } from '../../engine/host-path.ts'
-import {
-  skippedCommitMessage,
-  type CommitOutcome,
-} from '../../engine/lifecycle.ts'
-import { runAttached } from '../../engine/process.ts'
-import { replayedResults } from '../../engine/replay.ts'
-import { errorMessage, TiaInvalid, TiaIo } from '../../wire/errors.ts'
+  resolveFrameworkEdges,
+} from '../../native/framework.ts'
+import { formatRunPlanDetails, replayedResults } from '../../native/engine.ts'
+import { slash } from '../../native/paths.ts'
+import type { CommitOutcome } from '../../native/binding-types.ts'
+import { runAttached } from '../shared/process.ts'
 import {
   importedFilesFingerprint,
   importedProjectFiles,
@@ -125,7 +118,7 @@ export function planFilters(plan: RunPlan, root: string): PlaywrightFilters {
  */
 export function runnerFingerprint(
   configFingerprint: string,
-  adapters: ReturnType<typeof frameworkAdapters>,
+  adapters: TiaFrameworkOptions | undefined,
   evidenceDirectory: string | undefined,
   evidenceHeader: string | undefined,
   runArguments: readonly string[],
@@ -182,8 +175,8 @@ function reportCommit(
   notes: string[],
   log: boolean,
 ): void {
-  if (outcome._tag === 'Committed') return
-  const message = skippedCommitMessage(outcome)
+  if (outcome.status === 'committed') return
+  const message = outcome.reason
   notes.push(message)
   if (log) console.warn(message)
 }
@@ -199,30 +192,22 @@ interface Resolved {
   readonly runner: string
 }
 
-function resolved(options: TiaPlaywrightOptions) {
-  return Effect.try({
-    catch: (error) =>
-      new TiaInvalid({
-        message: errorMessage(error),
-      }),
-    try: (): Resolved => {
-      const root = resolve(options.root ?? process.cwd())
-      const cwd = resolve(root, options.cwd ?? '.')
-      const config = resolve(cwd, options.config ?? 'playwright.config.ts')
-      return {
-        cacheDir: resolve(root, options.cacheDir ?? '.tia'),
-        config,
-        cwd,
-        evidenceDirectory:
-          options.evidenceDirectory ?? process.env[TIA_EVIDENCE_DIRECTORY_ENV],
-        evidenceHeader:
-          options.evidenceHeader ?? process.env[TIA_EVIDENCE_HEADER_ENV],
-        log: options.log ?? true,
-        root,
-        runner: configuredRunnerName(basename(config), options.name),
-      }
-    },
-  })
+function resolved(options: TiaPlaywrightOptions): Resolved {
+  const root = resolve(options.root ?? process.cwd())
+  const cwd = resolve(root, options.cwd ?? '.')
+  const config = resolve(cwd, options.config ?? 'playwright.config.ts')
+  return {
+    cacheDir: resolve(root, options.cacheDir ?? '.tia'),
+    config,
+    cwd,
+    evidenceDirectory:
+      options.evidenceDirectory ?? process.env[TIA_EVIDENCE_DIRECTORY_ENV],
+    evidenceHeader:
+      options.evidenceHeader ?? process.env[TIA_EVIDENCE_HEADER_ENV],
+    log: options.log ?? true,
+    root,
+    runner: configuredRunnerName(basename(config), options.name),
+  }
 }
 
 /**
@@ -230,9 +215,9 @@ function resolved(options: TiaPlaywrightOptions) {
  * spec's static relative-import closure, and the framework edge adapters'
  * files. The closure is computed once per spec, not once per test.
  */
-const observationsWithEdges = Effect.fnUntraced(function* (
+async function observationsWithEdges(
   observations: readonly PlaywrightObservation[],
-  adapters: ReturnType<typeof frameworkAdapters>,
+  adapters: TiaFrameworkOptions | undefined,
   root: string,
 ) {
   const closures = new Map<string, string[]>()
@@ -242,8 +227,10 @@ const observationsWithEdges = Effect.fnUntraced(function* (
   for (const observation of observations) {
     let closure = closures.get(observation.file)
     if (closure === undefined) {
-      closure = yield* Effect.promise(() =>
-        importedProjectFiles(resolve(root, observation.file), root, memo),
+      closure = await importedProjectFiles(
+        resolve(root, observation.file),
+        root,
+        memo,
       )
       closures.set(observation.file, closure)
     }
@@ -262,7 +249,7 @@ const observationsWithEdges = Effect.fnUntraced(function* (
     })
   }
   return { complete, observations: files }
-})
+}
 
 /**
  * One adapter run: plan from the stored graph, run Playwright over the
@@ -270,16 +257,14 @@ const observationsWithEdges = Effect.fnUntraced(function* (
  * Playwright keeps its workers, retries, projects and web servers; tiacore
  * adds `--config` and the file filters.
  */
-export const run = Effect.fn('tia.playwright.run')(function* (
+export async function run(
   options: TiaPlaywrightOptions,
   runArguments: readonly string[],
 ) {
-  const settings = yield* resolved(options)
+  const settings = resolved(options)
   const { cacheDir, config, cwd, root, runner } = settings
-  const adapters = frameworkAdapters(options.frameworks)
-  const configFingerprint = yield* Effect.promise(() =>
-    importedFilesFingerprint(config, root),
-  )
+  const adapters = options.frameworks
+  const configFingerprint = await importedFilesFingerprint(config, root)
   const core = new CoreRun({
     ...(options.artifacts === undefined
       ? {}
@@ -307,12 +292,12 @@ export const run = Effect.fn('tia.playwright.run')(function* (
     root,
     runner,
   })
-  const plan = yield* core.prepare()
+  const plan = await core.prepare()
   if (settings.log) logPlan(plan)
   const notes: string[] = []
 
   if (plan.mode === 'replay' && plan.affectedTests.length === 0) {
-    reportCommit(yield* core.commitOutcome([], []), notes, settings.log)
+    reportCommit(await core.commitOutcome([], []), notes, settings.log)
     return {
       notes,
       plan,
@@ -333,19 +318,10 @@ export const run = Effect.fn('tia.playwright.run')(function* (
     if (settings.log) console.log(`TIA full run: ${selected.note}.`)
   }
 
-  return yield* Effect.gen(function* () {
-    const cliPath = yield* Effect.try({
-      catch: (error) =>
-        new TiaIo({
-          cause: error,
-          message: errorMessage(error),
-        }),
-      try: () => {
-        mkdirSync(runtimeDirectory, { recursive: true })
-        return playwrightCli(cwd)
-      },
-    })
-    const status = yield* runAttached({
+  try {
+    mkdirSync(runtimeDirectory, { recursive: true })
+    const cliPath = playwrightCli(cwd)
+    const status = await runAttached({
       args: [cliPath, 'test', '--config', config, ...runArguments, ...filters],
       command: nodeExecutable(),
       cwd,
@@ -397,7 +373,7 @@ export const run = Effect.fn('tia.playwright.run')(function* (
       )
     }
 
-    const edges = yield* observationsWithEdges(
+    const edges = await observationsWithEdges(
       report.observations,
       adapters,
       root,
@@ -409,7 +385,7 @@ export const run = Effect.fn('tia.playwright.run')(function* (
       )
     }
     reportCommit(
-      yield* core.commitOutcome(
+      await core.commitOutcome(
         edges.observations,
         fullyExecutedSpecs(report, runArguments),
       ),
@@ -417,11 +393,7 @@ export const run = Effect.fn('tia.playwright.run')(function* (
       settings.log,
     )
     return { notes, plan, status, success: status === 0 }
-  }).pipe(
-    Effect.ensuring(
-      Effect.sync(() => {
-        if (existsSync(session)) rmSync(session, { force: true })
-      }),
-    ),
-  )
-})
+  } finally {
+    rmSync(session, { force: true })
+  }
+}

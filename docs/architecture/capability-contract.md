@@ -1,103 +1,97 @@
 # Adapter capability contract
 
-tiacore uses three capability levels. They prevent a static selector from
-claiming the same guarantees as a runner that records executed code for each
-test.
+An adapter's capability level specifies the evidence it collects, what it can
+select, and what it can replay.
+
+## Supported adapters
+
+The Rust engine selects work at the granularity each adapter supports. Only the
+runtime adapters replay cached test outcomes.
+
+| Runner            | Entry point                                      | Selection and evidence                                                             |
+| ----------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| Vitest            | `@lucasacoutinho/tiacore/vitest`                 | Test cases with runtime dependencies. Concurrent cases can require a whole file.   |
+| Playwright        | `@lucasacoutinho/tiacore/playwright`             | Spec files with browser and fixture dependencies.                                  |
+| `node:test`       | `@lucasacoutinho/tiacore/node`                   | Named cases with per-case or file-level runtime dependencies.                      |
+| `bun:test`        | `@lucasacoutinho/tiacore/bun`                    | Test cases with isolated LCOV observations.                                        |
+| Go                | `tiacore go`, `sdks/go`                          | Packages, including compile-only packages, from `go list` and local imports.       |
+| Python (pytest)   | `tiacore-pytest`, `pytest --tia`                 | Test files with traced dependencies and static imports.                            |
+| Cargo             | `tiacore cargo`                                  | Workspace packages with transitive dependencies from `cargo metadata`.             |
+| Gradle with JUnit | `tiacore gradle`                                 | Test classes linked to Java and Kotlin sources. JUnit XML reports supply outcomes. |
+| Maestro           | `tiacore maestro`                                | Flows linked by `runFlow`, `runScript`, and `addMedia` references.                 |
+| k6                | `tiacore k6`                                     | Profiles and their transitive local imports.                                       |
+| Custom adapters   | `@lucasacoutinho/tiacore/adapter` or protocol v1 | Test cases with runtime observations or suites with declared dependencies.         |
 
 ## Runtime TIA
 
-A runtime TIA adapter records executed dependencies at test-case granularity,
-selects affected cases, reruns previous failures, and reuses cached outcomes.
-Coverage reconstruction is a separate capability and is not implied by this
-level.
+A runtime TIA adapter records executed dependencies per test case, selects
+affected cases, reruns previous failures, and reuses cached outcomes. Coverage
+reconstruction is a separate capability.
 
-Vitest, `node:test`, and `bun:test` currently meet this level. Node 22.12
-through 22.14 records an aggregate dependency set for every case in one file, so
-those releases select conservatively even though replay still addresses
-individual named cases.
+Vitest, `node:test`, and `bun:test` implement this level. Node.js 22.12 through
+22.14 records a shared dependency set for cases in the same file. Selection on
+those versions uses the shared evidence, while replay still addresses named
+cases.
 
-Third-party TypeScript runtime adapters can implement this level through
-`@lucasacoutinho/tiacore/adapter`. Certification remains required before an
-adapter may claim the level; using the API alone is not certification.
+A custom JavaScript or TypeScript runner can use
+[`@lucasacoutinho/tiacore/adapter`](../guides/custom-adapters.md). Certification
+requires evidence from the adapter's own test runs.
 
 ## Observed file TIA
 
-An observed-file adapter records runtime evidence but selects whole test files.
-It may combine runtime evidence with static fixture or import relationships. It
-does not claim cached test-case outcomes or reconstructed full-suite coverage.
+An observed-file adapter records runtime evidence and selects whole test files.
+It can supplement that evidence with fixture or import relationships.
+Observed-file selection alone provides neither test-case replay nor
+reconstructed full-suite coverage.
 
-Playwright currently meets this level. Chromium records executed JavaScript
-ranges through source maps. Other engines retain broader map-level evidence.
+Playwright and pytest select whole files. Chromium records executed JavaScript
+ranges through source maps. Other browser engines use broader source-map
+evidence. The pytest SDK traces collection, setup, test execution, and teardown.
+It merges these observations with imports found in the Python source.
 
 ## Static impact selection
 
-A static adapter discovers real suites and maps source or configuration files to
-them without observing the runner's execution. A plan may mark an unselected
-suite as cached, but that means only that its prior graph relation is reusable.
-It does not replay a native runner result.
+The Go, Cargo, Gradle, Maestro, and k6 adapters map sources and configuration
+files to suites without running the tests. Gradle passes selected class names to
+`--tests`. If k6 cannot resolve the local import graph, it runs all allowed
+profiles.
 
-k6, Maestro, Gradle/JUnit, the Python pytest SDK, and the Go SDK currently meet
-this level. The Gradle adapter delegates all selected classes to one native
-Gradle task and uses JUnit XML as completion evidence; it does not replay JVM
-outcomes.
-
-The Go adapter identifies test and compile-only packages from the native package
-graph, follows transitive local imports, and delegates affected packages to
-`go test`. Go's runner executes every test in a selected package and owns its
-content-addressed build and test cache. tiacore neither stores nor replays those
-native outcomes.
+A custom adapter can supply the same kind of graph through
+[protocol version 1](../protocol/protocol-v1.md). A cached suite in a static
+plan has reusable dependency evidence. The plan carries no cached runner
+outcome.
 
 ## Unsupported runners
 
-Jest is not supported. tiacore ships no Jest adapter, and the capability levels
-above do not apply to a Jest run.
-
-A JavaScript or TypeScript runner can implement runtime test-case selection and
-cached outcomes through `@lucasacoutinho/tiacore/adapter`. Certification remains
-required before an adapter may claim Runtime TIA; using the API alone is not
-certification. With no adapter, run the Jest suite outside tiacore. Version 1 of
-the adapter contract does not cover observed-file selection or static impact
-planning. See the [TypeScript adapter contract](../guides/custom-adapters.md).
+tiacore ships no Jest adapter. A workspace lane can schedule Jest as a command.
+A custom adapter can provide runtime selection and replay if it meets the
+[TypeScript adapter contract](../guides/custom-adapters.md).
 
 ## Rules shared by every level
 
 - An unknown executable change selects the full authorized suite by default.
-- A failed test or suite is never accepted as a successful cached result.
-- An incomplete, corrupt, incompatible, or conflicting graph cannot authorize a
+- Failed tests and suites cannot count as cached successes.
+- Incomplete, corrupt, incompatible, or conflicting graphs cannot authorize a
   skip.
-- Git is optional. Adapters that own baseline discovery use a filesystem
-  snapshot when Git cannot provide a usable commit.
-- Resource locks constrain scheduling. They do not prove dependency edges.
-- Each adapter declares its selection granularity, evidence type, baseline
-  inputs, replay behavior, coverage behavior, and known boundaries.
+- Runtime adapters that own baseline discovery use a filesystem snapshot when
+  Git cannot provide a usable commit.
+- Resource locks constrain scheduling. Dependency edges require separate
+  evidence.
 
-The shipped
-[`adapter-capabilities-v1.json`](../protocol/capabilities/adapter-capabilities-v1.json)
-file is the machine-readable contract. Its schema is
+The machine-readable contract for Vitest, Playwright, `node:test`, and
+`bun:test` is
+[`adapter-capabilities-v1.json`](../protocol/capabilities/adapter-capabilities-v1.json).
+The schema is
 [`tiacore-adapter-capabilities-v1.schema.json`](../protocol/schemas/tiacore-adapter-capabilities-v1.schema.json).
 
-## Qualification gates
+## Qualification
 
-Capability claims are exercised at their native boundary:
+The Vitest suite exercises Node.js, jsdom, React Testing Library, Browser Mode,
+coverage, reporters, and shards. Playwright tests use Chromium to exercise
+browser dependencies, cross-process evidence, and selective spec execution. The
+Node and Bun suites exercise the native test runners.
 
-- Vitest runs Node, jsdom, React Testing Library, Browser Mode, coverage,
-  reporters, shards, and concurrent-worker fixtures. The Vitest plugin under Bun
-  (`bunx --bun vitest run`) is best-effort: it records and replays, and
-  `@effect/vitest` fiber attribution needs Node.js.
-- Playwright installs and runs Chromium against lazy browser modules,
-  cross-process evidence, workers, selective files, failed-case persistence, and
-  recovery.
-- Node runs its real programmatic test and coverage APIs at the minimum,
-  precise-discovery, and current supported releases. The cross-platform gate
-  also executes a full record, replay, and changed-source cycle on Linux,
-  Windows, and macOS.
-- Bun certification runs supported Bun releases on Linux and the current Bun
-  release on Windows and macOS.
-- k6, Maestro, and Gradle tests execute their real command boundaries with
-  fixture processes. Non-zero commands, missing JUnit output, and failed JUnit
-  cases must not promote a graph.
-
-The cross-platform workflow also exercises protocol path normalization,
-source-map resolution, segmented storage, coverage merging, graph merging, and
-the static adapter command boundaries. A platform job is evidence only when it
-passes at the exact candidate revision.
+The [CI workflow](../../.github/workflows/ci.yml) runs the JavaScript test
+matrix on Ubuntu with Node.js 22.12, 24, and 26. It also builds the addon for
+five targets. A native build demonstrates that the addon compiles for that
+target. Runner behavior requires record and replay evidence on the target.

@@ -1,7 +1,6 @@
 import { rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-import * as Effect from 'effect/Effect'
 import type {
   Reporter,
   TestCase,
@@ -15,18 +14,12 @@ import type {
   TiaCoverageRecord,
   TiaTestEdge,
 } from '../../core/runtime.ts'
-import { runPromise } from '../../host/runtime.ts'
-import { projectFingerprint } from '../../engine/baseline/fingerprint.ts'
-import { writeCoverageReports } from '../../engine/coverage/report.ts'
-import type { TiaCoverageCounterMap } from '../../engine/coverage/types.ts'
-import { resolveFrameworkEdges } from '../../engine/edges/resolve.ts'
-import { formatRunPlanDetails } from '../../engine/explain.ts'
-import { projectRelative, trackedFile } from '../../engine/host-path.ts'
-import { EngineLive } from '../../engine/layers.ts'
-import { commitRun, skippedCommitMessage } from '../../engine/lifecycle.ts'
-import { notifyRunComplete, notifyRunStart } from '../../engine/replay.ts'
-import { aggregateLocalPartitions } from '../../engine/state/partitions.ts'
-import { writeVerificationSnapshot } from '../../engine/verification-snapshot.ts'
+import { formatRunPlanDetails } from '../../native/engine.ts'
+import { resolveFrameworkEdges } from '../../native/framework.ts'
+import { projectRelative, trackedFile } from '../../native/paths.ts'
+import { notifyRunComplete, notifyRunStart } from '../../native/replay.ts'
+import type { ProbeCounterMap } from '../../probe/types.ts'
+import { renderCoverageReports } from '../shared/coverage-report.ts'
 import { cachedTestCase } from './cached-test.ts'
 import {
   assetLookup,
@@ -42,8 +35,11 @@ import {
   type TiaTestMeta,
 } from './protocol.ts'
 import type { TiaRuntime } from './state.ts'
-import { errorMessage } from '../../wire/errors.ts'
-import { isModuleFailureId, moduleFailureResult } from '../../core/runtime.ts'
+import { errorMessage } from '../../native/errors.ts'
+import {
+  isModuleFailureId,
+  moduleFailureResult,
+} from '../shared/module-failure.ts'
 
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`
@@ -86,8 +82,9 @@ export class TiaReporter implements Reporter {
   }
 
   async onTestRunStart(): Promise<void> {
-    const plan = this.runtime.run?.plan
-    if (plan === undefined) return
+    const run = this.runtime.run
+    if (run === null) return
+    const plan = run.plan
     if (this.runtime.coverage.enabled && this.runtime.coverage.clean) {
       rmSync(this.runtime.coverage.reportsDirectory, {
         force: true,
@@ -105,6 +102,7 @@ export class TiaReporter implements Reporter {
     await notifyRunStart(
       this.runtime.options.replayAdapters,
       plan,
+      run.replayedResults(),
       (message) => this.warn(message),
       (result) => this.notifyReplayReporters(result),
     )
@@ -145,7 +143,7 @@ export class TiaReporter implements Reporter {
       if (dependency !== null) shared.add(dependency)
     }
     const frameworkEdges = resolveFrameworkEdges(
-      this.runtime.options.frameworkAdapters,
+      this.runtime.options.frameworks,
       {
         files: [...dependencies],
         root: this.runtime.root,
@@ -234,7 +232,7 @@ export class TiaReporter implements Reporter {
       if (dependency !== null) dependencies.add(dependency)
     }
     const frameworkEdges = resolveFrameworkEdges(
-      this.runtime.options.frameworkAdapters,
+      this.runtime.options.frameworks,
       {
         files: [...dependencies],
         root: this.runtime.root,
@@ -295,7 +293,7 @@ export class TiaReporter implements Reporter {
   private retainCoverage(
     target: Map<string, TiaCoverageRecord>,
     key: string,
-    counters: TiaCoverageCounterMap,
+    counters: ProbeCounterMap,
   ): void {
     const unknown = this.runtime.coverageTemplates.unknownFiles(
       this.runtime.root,
@@ -320,6 +318,27 @@ export class TiaReporter implements Reporter {
   }
 
   async onTestRunEnd(
+    modules: ReadonlyArray<TestModule>,
+    unhandledErrors: ReadonlyArray<unknown>,
+    reason: TestRunEndReason,
+  ): Promise<void> {
+    const telemetry = this.runtime.telemetry
+    try {
+      await this.finishRun(modules, unhandledErrors, reason)
+      telemetry?.finish(
+        reason === 'interrupted'
+          ? 'interrupted'
+          : unhandledErrors.length > 0 || modules.some((module) => !module.ok())
+            ? 'failure'
+            : 'success',
+      )
+    } catch (error) {
+      telemetry?.finish('defect')
+      throw error
+    }
+  }
+
+  private async finishRun(
     modules: ReadonlyArray<TestModule>,
     unhandledErrors: ReadonlyArray<unknown>,
     reason: TestRunEndReason,
@@ -349,12 +368,15 @@ export class TiaReporter implements Reporter {
       this.runtime.partition !== null ||
       (await this.recordIncludesEveryConfiguredTestFile(modules))
     const failedRun = modules.some((module) => !module.ok())
-    const shouldReportCoverage = await runPromise(
-      this.commit(recordComplete, failedRun).pipe(
-        Effect.withSpan('tia.vitest.commit'),
-        Effect.provide(EngineLive),
-      ),
-    )
+    const span = this.runtime.telemetry?.span('tia.vitest.commit')
+    let shouldReportCoverage: boolean | undefined
+    try {
+      shouldReportCoverage = this.commit(recordComplete, failedRun)
+      span?.('success')
+    } catch (error) {
+      span?.('failure', error)
+      throw error
+    }
     if (shouldReportCoverage === undefined) return
 
     await notifyRunComplete(
@@ -372,128 +394,108 @@ export class TiaReporter implements Reporter {
 
   /** Commits the run's graph; undefined when it was not committed, else whether coverage was reported. */
   private commit(recordComplete: boolean, failedRun: boolean) {
-    return Effect.gen({ self: this }, function* () {
-      const runtime = this.runtime
-      const run = runtime.run
-      if (run === null) return undefined
-      const plan = run.plan
-      const outcome = yield* commitRun({
-        fingerprint: yield* projectFingerprint(
-          runtime.root,
-          runtime.options,
-          runtime.structuralFiles,
-        ),
-        run,
-        stamp: {
-          complete: runtime.partition === null && recordComplete,
-          // A replay keeps the evidence of the graph it extends.
-          coverageComplete:
-            plan.mode === 'record'
-              ? recordComplete
-              : (plan.graph?.coverageComplete ?? false),
-          partition: runtime.partition,
-        },
-        update: {
-          collectionCoverage: this.collectionCoverage,
-          collectionFiles: this.collectionFiles,
-          coverageMaps: runtime.coverageTemplates.maps([
-            ...this.collectionCoverage.values(),
-            ...this.testCoverage.values(),
-          ]),
-          executedFiles: this.executedFiles,
-          fallbackEdges: this.edges,
-          // A file is fully executed when none of its tests was replayed; the
-          // update then replaces its evidence instead of extending it.
-          fullyExecutedFiles:
-            plan.mode === 'record'
-              ? this.executedFiles
-              : [...this.executedFiles].filter(
-                  (file) => !this.replayedFiles.has(file),
-                ),
-          // Vitest collected these files this run, so they exist.
-          presentFiles: [...this.executedFiles, ...this.replayedFiles],
-          results: this.results,
-          testCoverage: this.testCoverage,
-          testEdges: this.testEdges,
-        },
-      })
-      if (outcome._tag !== 'Committed') {
-        this.warn(skippedCommitMessage(outcome))
-        return undefined
-      }
-      const saved =
-        runtime.partition === null
-          ? outcome.graph
-          : ((yield* aggregateLocalPartitions(
-              runtime.options.cacheDir,
-              runtime.partition,
-            )) ?? outcome.graph)
-      if (!recordComplete) {
-        this.warn(
-          'TIA saved an incomplete graph because Vitest did not execute every configured test file.',
-        )
-      }
+    const runtime = this.runtime
+    const run = runtime.run
+    if (run === null) return undefined
+    const plan = run.plan
+    const input = {
+      complete: runtime.partition === null && recordComplete,
+      coverageComplete:
+        plan.mode === 'record'
+          ? recordComplete
+          : (plan.graph?.coverageComplete ?? false),
+      collectionCoverage: Object.fromEntries(this.collectionCoverage),
+      collectionFiles: Object.fromEntries(this.collectionFiles),
+      coverageMaps: runtime.coverageTemplates.maps([
+        ...this.collectionCoverage.values(),
+        ...this.testCoverage.values(),
+      ]),
+      executedFiles: [...this.executedFiles],
+      executedTestIds: [...this.results.keys()],
+      fallbackEdges: Object.fromEntries(this.edges),
+      fullyExecutedFiles:
+        plan.mode === 'record'
+          ? [...this.executedFiles]
+          : [...this.executedFiles].filter(
+              (file) => !this.replayedFiles.has(file),
+            ),
+      presentFiles: [...this.executedFiles, ...this.replayedFiles],
+      results: Object.fromEntries(this.results),
+      success: !failedRun,
+      testCoverage: Object.fromEntries(this.testCoverage),
+      testEdges: Object.fromEntries(this.testEdges),
+    }
+    const span = runtime.telemetry?.span('tia.store.commit')
+    let outcome
+    try {
+      outcome = run.record(input)
+      span?.(outcome.status === 'skipped' ? 'failure' : 'success')
+    } catch (error) {
+      span?.('failure', error)
+      throw error
+    }
+    if (outcome.status === 'skipped') {
+      this.warn(outcome.reason)
+      return undefined
+    }
+    const saved = outcome.graph
+    if (!recordComplete) {
+      this.warn(
+        'TIA saved an incomplete graph because Vitest did not execute every configured test file.',
+      )
+    }
 
-      const coverageReady = runtime.partition === null || saved.complete
-      const shouldReportCoverage =
-        runtime.coverage.enabled &&
-        coverageReady &&
-        (!failedRun || runtime.coverage.reportOnFailure)
-      if (shouldReportCoverage) {
-        const canCheckThresholds = saved.complete && saved.coverageComplete
-        const report = yield* writeCoverageReports(
-          saved,
-          runtime.root,
-          canCheckThresholds
-            ? runtime.coverage
-            : { ...runtime.coverage, thresholds: null },
-        )
-        if (runtime.coverage.thresholds !== null && !canCheckThresholds) {
-          this.warn(
-            'TIA coverage thresholds were deferred because this graph is a partial shard.',
-          )
-        }
-        if (runtime.coverage.thresholds?.autoUpdate) {
-          this.warn(
-            'TIA enforced coverage thresholds but did not rewrite the Vitest config for thresholds.autoUpdate.',
-          )
-        }
-        for (const warning of report.warnings) this.warn(warning)
-        for (const failure of report.thresholdFailures) {
-          process.exitCode = 1
-          this.error(failure.message)
-        }
-        if (runtime.options.log) {
-          this.log(
-            `TIA coverage reconstructed: ${plural(report.files, 'source file')} in ${runtime.coverage.reportsDirectory}.`,
-          )
-        }
-      }
-      if (
-        runtime.coverage.enabled &&
-        !coverageReady &&
-        runtime.coverage.thresholds !== null
-      ) {
+    const coverageReady = runtime.partition === null || saved.complete
+    const shouldReportCoverage =
+      runtime.coverage.enabled &&
+      coverageReady &&
+      (!failedRun || runtime.coverage.reportOnFailure)
+    if (shouldReportCoverage) {
+      const canCheckThresholds = saved.complete && saved.coverageComplete
+      const report = renderCoverageReports(
+        saved,
+        runtime.root,
+        canCheckThresholds
+          ? runtime.coverage
+          : { ...runtime.coverage, thresholds: null },
+      )
+      if (runtime.coverage.thresholds !== null && !canCheckThresholds) {
         this.warn(
           'TIA coverage thresholds were deferred because this graph is a partial shard.',
         )
       }
-      if (runtime.options.log) {
-        const replayed = plan.mode === 'replay' ? plan.replayedTests : 0
-        this.log(
-          `TIA graph saved: ${plural(this.executedFiles.size, 'executed file')}, ${plural(replayed, 'replayed result')}.`,
+      if (runtime.coverage.thresholds?.autoUpdate) {
+        this.warn(
+          'TIA enforced coverage thresholds but did not rewrite the Vitest config for thresholds.autoUpdate.',
         )
       }
-      yield* writeVerificationSnapshot({
-        executedTestIds: this.results.keys(),
-        graph: saved,
-        plan,
-        runner: `vitest:${projectRelative(runtime.root, runtime.options.cacheDir) ?? runtime.options.cacheDir}`,
-        success: !failedRun,
-        target: runtime.verification,
-      })
-      return shouldReportCoverage
-    })
+      for (const warning of report.warnings) this.warn(warning)
+      for (const failure of report.thresholdFailures) {
+        process.exitCode = 1
+        this.error(failure.message)
+      }
+      if (runtime.options.log) {
+        this.log(
+          `TIA coverage reconstructed: ${plural(report.files, 'source file')} in ${runtime.coverage.reportsDirectory}.`,
+        )
+      }
+    }
+    if (
+      runtime.coverage.enabled &&
+      !coverageReady &&
+      runtime.coverage.thresholds !== null
+    ) {
+      this.warn(
+        'TIA coverage thresholds were deferred because this graph is a partial shard.',
+      )
+    }
+    if (runtime.options.log) {
+      const replayed = plan.mode === 'replay' ? plan.replayedTests : 0
+      this.log(
+        `TIA graph saved: ${plural(this.executedFiles.size, 'executed file')}, ${plural(replayed, 'replayed result')}.`,
+      )
+    }
+    return shouldReportCoverage
   }
 
   private async recordIncludesEveryConfiguredTestFile(

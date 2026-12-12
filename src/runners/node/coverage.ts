@@ -1,8 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 
-import { byCodeUnit } from '../../core/canonical.ts'
-import { isInside, slash } from '../../engine/host-path.ts'
+import { byCodeUnit } from '../../native/core.ts'
+import { isInside, slash } from '../../native/paths.ts'
 import { canonicalNodePath } from './paths.ts'
 
 interface V8Script {

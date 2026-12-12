@@ -4,7 +4,7 @@ import {
   GRAPH_SCHEMA_VERSION,
   type TiaRuntimeGraph,
 } from '../../src/core/runtime.ts'
-import { parseRuntimeGraph } from '../../src/wire/runtime-graph.ts'
+import { parseRuntimeGraph } from '../../src/native/protocol.ts'
 
 function graph(overrides: Partial<TiaRuntimeGraph> = {}): TiaRuntimeGraph {
   return {

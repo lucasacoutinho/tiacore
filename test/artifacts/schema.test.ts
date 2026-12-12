@@ -8,11 +8,11 @@ import {
   TIA_ARTIFACT_MANIFEST_VERSION,
   type TiaArtifactClaimV1,
 } from '../../src/core/artifacts.ts'
-import { readManifest } from '../../src/engine/artifacts/schema.ts'
+import { parseArtifactManifest } from '../../src/native/artifacts.ts'
 import {
   createArtifactAttestation,
   parseArtifactAttestation,
-} from '../../src/engine/artifacts/trust.ts'
+} from '../../src/entries/artifacts.ts'
 import { privateKeyPem } from './support.ts'
 
 // The committed schemas are what other SDKs and third parties validate
@@ -227,7 +227,7 @@ describe('manifest schema', () => {
 
   for (const [name, document] of Object.entries(documents)) {
     test(`the decoder and the schema agree: ${name}`, () => {
-      expect(readManifest(document) !== null).toBe(
+      expect(parseArtifactManifest(document) !== null).toBe(
         schemaAccepts.manifest(document),
       )
     })

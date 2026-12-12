@@ -12,8 +12,7 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest'
 
 import { VERSION } from '../../../src/core/version.ts'
-import { instrumentationHash } from '../../../src/engine/coverage/templates.ts'
-import { disposeHost } from '../../../src/host/runtime.ts'
+import { instrumentationHash } from '../../../src/runners/shared/coverage-templates.ts'
 import { tia } from '../../../src/runners/vitest/plugin.ts'
 import type { TiaRuntime } from '../../../src/runners/vitest/state.ts'
 import {
@@ -358,7 +357,6 @@ describe('the Vitest plugin hooks', () => {
   })
 
   afterAll(async () => {
-    await disposeHost()
     rmSync(hookRoot, { force: true, recursive: true })
   })
 

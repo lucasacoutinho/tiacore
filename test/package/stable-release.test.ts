@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
 import { describe, expect, test } from 'vitest'
@@ -35,6 +35,7 @@ interface PackageManifest {
   main?: string
   module?: string
   name: string
+  optionalDependencies?: Record<string, string>
   peerDependencies: Record<string, string>
   sideEffects: boolean
   type: string
@@ -52,25 +53,6 @@ function json<T>(path: string): T {
   return JSON.parse(readFileSync(join(root, path), 'utf8'))
 }
 
-const prereleaseSuffix: Record<string, string> = {
-  alpha: 'a',
-  beta: 'b',
-  dev: '.dev',
-  rc: 'rc',
-}
-
-/** The PEP 440 spelling of a semver version: `2.0.0-dev.0` is `2.0.0.dev0`. */
-function pythonVersion(version: string): string {
-  const match = /^(\d+\.\d+\.\d+)(?:-(alpha|beta|dev|rc)\.(\d+))?$/u.exec(
-    version,
-  )
-  if (match === null) throw new Error(`no PEP 440 spelling for ${version}`)
-  const [, release = '', tag, number = ''] = match
-  return tag === undefined
-    ? release
-    : `${release}${prereleaseSuffix[tag] ?? ''}${number}`
-}
-
 /** Files that name a version for a package in some language, other than package.json. */
 const versionManifestNames = new Set([
   'Cargo.toml',
@@ -86,7 +68,7 @@ const versionManifestNames = new Set([
   'setup.py',
 ])
 
-/** Tracked manifests of the SDKs and the root, leaving out test fixtures and test data. */
+/** Tracked manifests of the workspace, leaving out test fixtures and test data. */
 function trackedManifests(): string[] {
   const listed = spawnSync('git', ['ls-files', '-z'], {
     cwd: root,
@@ -99,11 +81,19 @@ function trackedManifests(): string[] {
     .filter(
       (path) =>
         !path.startsWith('test/fixtures/') &&
+        !path.includes('/tests/fixtures/') &&
         !path.includes('/testdata/') &&
         (versionManifestNames.has(path.split('/').at(-1) ?? '') ||
           path.endsWith('.gemspec')),
     )
     .toSorted()
+}
+
+function pep440Version(version: string): string {
+  return version
+    .replace(/-alpha\.(\d+)$/u, 'a$1')
+    .replace(/-beta\.(\d+)$/u, 'b$1')
+    .replace(/-rc\.(\d+)$/u, 'rc$1')
 }
 
 const specifierPattern = /(?:from\s+|import\()\s*['"]([^'"]+)['"]/gu
@@ -139,16 +129,20 @@ function publicDeclarationPackages(manifest: PackageManifest): Set<string> {
 }
 
 describe('stable release contract', () => {
-  test('keeps package and SDK release versions aligned', () => {
+  test('keeps package release version aligned', () => {
     const packageJson = json<PackageManifest>('package.json')
-    const pythonProject = readFileSync(
-      join(root, 'sdks/python/pyproject.toml'),
-      'utf8',
-    )
 
-    expect(packageJson.dependencies).not.toHaveProperty(
-      '@types/istanbul-lib-coverage',
-    )
+    expect(Object.keys(packageJson.dependencies).sort()).toEqual([
+      'istanbul-lib-coverage',
+      'istanbul-lib-instrument',
+      'istanbul-lib-report',
+      'istanbul-reports',
+    ])
+    expect(
+      Object.keys(packageJson.devDependencies).filter(
+        (name) => name === 'effect' || name.startsWith('@effect/'),
+      ),
+    ).toEqual([])
     expect(packageJson).toMatchObject({
       devDependencies: {
         '@types/istanbul-lib-coverage': '^2.0.6',
@@ -158,11 +152,7 @@ describe('stable release contract', () => {
       name: '@lucasacoutinho/tiacore',
       version: VERSION,
     })
-    expect(VERSION).toBe('2.3.0')
-    expect(pythonVersion(packageJson.version)).toBe('2.3.0')
-    expect(pythonProject).toContain(
-      `\nversion = "${pythonVersion(packageJson.version)}"\n`,
-    )
+    expect(VERSION).toBe('3.0.0')
   })
 
   test('keeps the lockfile at the package version', () => {
@@ -176,11 +166,43 @@ describe('stable release contract', () => {
     expect(lock.packages['']?.version).toBe(packageJson.version)
   })
 
-  // The Go SDK has no version of its own: its `go.mod` names no version, Go
-  // takes module versions from Git tags, and its README installs an exact
-  // commit. A new SDK manifest must be added here with a version check above.
-  test('accounts for every SDK manifest that could carry a version', () => {
-    expect(trackedManifests()).toEqual(['go.mod', 'sdks/python/pyproject.toml'])
+  test('accounts for every language manifest that could carry a version', () => {
+    const manifests = trackedManifests()
+    const expected = manifests.filter(
+      (path) =>
+        path === 'Cargo.toml' ||
+        /^crates\/[^/]+\/Cargo\.toml$/u.test(path) ||
+        path === 'go.mod' ||
+        path === 'sdks/python/pyproject.toml',
+    )
+    expect(manifests).toEqual(expected)
+    expect(manifests).toContain('Cargo.toml')
+    expect(manifests).toContain('go.mod')
+    expect(manifests).toContain('sdks/python/pyproject.toml')
+
+    const goMod = readFileSync(join(root, 'go.mod'), 'utf8')
+    expect(goMod.split(/\r?\n/u)).toContain(
+      `module github.com/lucasacoutinho/tiacore/v${VERSION.split('.')[0]}`,
+    )
+    const workspaceToml = readFileSync(join(root, 'Cargo.toml'), 'utf8')
+    expect(workspaceToml).toMatch(
+      new RegExp(`version\\s*=\\s*"${VERSION.replaceAll('.', '\\.')}"`, 'u'),
+    )
+    const pyproject = readFileSync(
+      join(root, 'sdks/python/pyproject.toml'),
+      'utf8',
+    )
+    expect(pyproject).toMatch(
+      new RegExp(
+        `version\\s*=\\s*"${pep440Version(VERSION).replaceAll('.', '\\.')}"`,
+        'u',
+      ),
+    )
+    for (const path of manifests) {
+      if (!path.startsWith('crates/')) continue
+      const crateToml = readFileSync(join(root, path), 'utf8')
+      expect(crateToml, path).toMatch(/version\.workspace\s*=\s*true/u)
+    }
   })
 
   test('ships declaration types only for packages a consumer installs', () => {
@@ -202,9 +224,6 @@ describe('stable release contract', () => {
       './conformance',
       './core',
       './evidence',
-      './gradle',
-      './k6',
-      './maestro',
       './node',
       './package.json',
       './playwright',
@@ -250,6 +269,73 @@ describe('stable release contract', () => {
     expect(packageJson.bin).toEqual({ tiacore: 'dist/entries/cli.js' })
     expect(existsSync(join(root, 'dist/entries/cli.js'))).toBe(true)
     expect(packageJson.types).toBe('./dist/entries/index.d.ts')
+  })
+
+  test('builds both host binaries outside the published root files', () => {
+    const { arch, platform } = process
+    const suffix =
+      platform === 'linux' ? '-gnu' : platform === 'win32' ? '-msvc' : ''
+    const addon = `native/index.${platform}-${arch}${suffix}.node`
+    const cli =
+      platform === 'win32' ? 'native/bin/tiacore.exe' : 'native/bin/tiacore'
+    for (const file of [addon, cli]) {
+      expect(statSync(join(root, file)).size, file).toBeGreaterThan(0)
+    }
+    expect(
+      readdirSync(join(root, 'dist'), {
+        recursive: true,
+        encoding: 'utf8',
+      }).filter((path) => path.endsWith('.node')),
+    ).toEqual([])
+    expect(existsSync(join(root, 'dist/native/bin'))).toBe(false)
+    const manifest = json<PackageManifest>('package.json')
+    expect(manifest.files).not.toContain('native')
+    expect(manifest.optionalDependencies).toBeUndefined()
+  })
+
+  test('describes every napi-rs target as a version-matched npm package', () => {
+    const platforms = [
+      ['x86_64-unknown-linux-gnu', 'linux-x64-gnu', 'linux', 'x64'],
+      ['aarch64-unknown-linux-gnu', 'linux-arm64-gnu', 'linux', 'arm64'],
+      ['aarch64-apple-darwin', 'darwin-arm64', 'darwin', 'arm64'],
+      ['x86_64-apple-darwin', 'darwin-x64', 'darwin', 'x64'],
+      ['x86_64-pc-windows-msvc', 'win32-x64-msvc', 'win32', 'x64'],
+    ]
+    expect(
+      json<{ targets: string[] }>(
+        'crates/tiacore-napi/napi.json',
+      ).targets.toSorted(),
+    ).toEqual(platforms.map(([target]) => target).toSorted())
+    expect(readdirSync(join(root, 'npm')).toSorted()).toEqual(
+      platforms.map(([, triple]) => triple).toSorted(),
+    )
+    const manifest = json<PackageManifest>('package.json')
+    for (const [, triple, os, cpu] of platforms) {
+      const platform = json<PackageManifest & { libc?: string[] }>(
+        `npm/${triple}/package.json`,
+      )
+      const addon = `index.${triple}.node`
+      const cli = os === 'win32' ? 'bin/tiacore.exe' : 'bin/tiacore'
+      expect(platform, triple).toMatchObject({
+        name: `${manifest.name}-${triple}`,
+        version: VERSION,
+        license: manifest.license,
+        engines: manifest.engines,
+        os: [os],
+        cpu: [cpu],
+        main: addon,
+        files: ['NOTICE', addon, cli],
+        publishConfig: { access: 'public' },
+      })
+      expect(platform.libc, triple).toEqual(
+        os === 'linux' ? ['glibc'] : undefined,
+      )
+      expect(platform.exports, triple).toEqual({
+        '.': `./${addon}`,
+        './bin': `./${cli}`,
+        './package.json': './package.json',
+      })
+    }
   })
 
   test('is ESM only and runs on Node 22.12 or newer', () => {

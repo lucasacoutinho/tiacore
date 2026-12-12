@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { TiaArtifactPublishReceipt } from '../../src/core/artifacts.ts'
-import { execute } from '../../src/cli/main.ts'
+import { execute } from '../support/cli.ts'
 import { graph, privateKeyPem, temporaryRoot, writeStored } from './support.ts'
 
 // `tiacore artifacts publish|promote`.

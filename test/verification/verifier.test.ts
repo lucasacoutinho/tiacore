@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { TiaVerifier, tia } from '../../src/entries/verification.ts'
-import { execute } from '../../src/cli/main.ts'
+import { execute } from '../support/cli.ts'
 import type {
   TiaVerificationPhase,
   TiaVerificationReceipt,

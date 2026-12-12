@@ -12,8 +12,7 @@ import { join } from 'node:path'
 
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
-import { TiaCore, type TiaObservation } from '../../src/engine/core.ts'
-import { disposeHost } from '../../src/host/runtime.ts'
+import { TiaCore, type TiaObservation } from '../../src/entries/core.ts'
 import { assertNoLeak } from '../support/leak.ts'
 
 // One TiaCore per run, as every runner makes it, with the live store,
@@ -85,7 +84,6 @@ beforeAll(() => {
 })
 
 afterAll(async () => {
-  await disposeHost()
   for (const [key, value] of Object.entries(saved)) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value

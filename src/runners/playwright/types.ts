@@ -1,4 +1,4 @@
-import type { TiaFrameworkOptions } from '../../engine/edges/types.ts'
+import type { TiaFrameworkOptions } from '../../core/framework.ts'
 import type { RunPlan } from '../../core/runtime.ts'
 import type {
   TiaArtifactSource,

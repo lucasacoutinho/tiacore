@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { describe, expect, test } from 'vitest'
 
-import { select } from '../../src/core/select.ts'
+import { select } from '../../src/native/core.ts'
 import {
   canonicalModelSelection,
   fromModel,
@@ -106,11 +106,11 @@ describe('select', () => {
       items: ['a', 'b', 'c'],
     })
     if (result._tag !== 'Only') return
-    expect(result.itemReasons.get('a')).toEqual([
+    expect(result.itemReasons.a).toEqual([
       { _tag: 'Group', reason: { _tag: 'File', path: 'a.test.ts' } },
     ])
-    expect(result.itemReasons.get('b')).toEqual([{ _tag: 'NeededBy', id: 'a' }])
-    expect(result.itemReasons.get('c')).toEqual([
+    expect(result.itemReasons.b).toEqual([{ _tag: 'NeededBy', id: 'a' }])
+    expect(result.itemReasons.c).toEqual([
       { _tag: 'Dependency', path: 'src/a.ts' },
     ])
   })

@@ -1,9 +1,8 @@
 # CI, parallelism, shards, and worktrees
 
 tiacore selection and native test parallelism solve different problems. TIA
-reduces the work set; the runner still executes that set with its normal
-workers. The workspace coordinator can run independent quality lanes at the same
-time.
+reduces the number of tests. The runner executes selected tests with its normal
+workers. A workspace can run independent lanes concurrently.
 
 ## Fast first runs
 
@@ -12,7 +11,7 @@ prefix match. To accelerate the first run on a new branch, restore a compatible
 graph from an ancestor commit or from the branch it forked from.
 
 Artifact discovery is provider-neutral. A CI system can download graphs itself
-and use the filesystem provider:
+and use the filesystem provider.
 
 ```ts
 tia({
@@ -25,7 +24,7 @@ tia({
 
 Direct providers are available for GitHub Actions and GitLab CI. The HTTP
 manifest supports Buildkite, CircleCI, Jenkins, object storage, and other
-systems that can publish a bounded manifest and archive:
+systems that can publish a bounded manifest and archive.
 
 ```ts
 tia({
@@ -54,7 +53,7 @@ one and finally to a full run.
 
 ## Publish without a CI-vendor adapter
 
-Create a portable archive and manifest after a successful lane:
+Create a portable archive and manifest after a successful lane.
 
 ```sh
 npx tiacore artifacts publish \
@@ -80,7 +79,7 @@ For a custom destination, pass a sink implementing the public `put()` contract
 to `@lucasacoutinho/tiacore/artifacts`.
 
 Use `artifacts promote` only at a trusted baseline boundary. It refuses partial
-graphs; `--require-coverage` also refuses a graph without complete reconstructed
+graphs. `--require-coverage` also refuses a graph without complete reconstructed
 coverage. HTTP consumers can set `promotedOnly: true` when bootstrapping a
 release lane. Promotion is an authenticated claim, not a trusted boolean read
 from an unverified manifest. Publishing and promotion remain independent from
@@ -153,7 +152,7 @@ files decides how long they live.
 
 ## GitHub Actions example
 
-Use a unique key per commit with a restore prefix:
+Use a unique key per commit with a restore prefix.
 
 ```yaml
 - uses: actions/cache@v4
@@ -169,7 +168,7 @@ Use a unique key per commit with a restore prefix:
 GitHub caches are immutable. A lockfile-only key would keep restoring the first
 graph saved under that key.
 
-The direct artifact provider can search recent ancestral runs:
+The direct artifact provider can search recent ancestral runs.
 
 ```ts
 tia({ artifacts: { provider: 'github-actions' } })
@@ -210,7 +209,7 @@ engine falls back to a larger filesystem-content baseline.
 
 Vitest `--shard=<index>/<total>` runs write isolated fragments under
 `.tia/fragments/<group>/<index>-of-<total>/state.json`. Set one stable group for
-all shards in the same run:
+all shards in the same run.
 
 ```sh
 TIA_FRESH=1 \
@@ -233,11 +232,10 @@ Playwright does not yet write shard fragments. Do not pass `--shard`,
 `--last-failed` or `--only-changed` to a Playwright lane that tiacore manages.
 When no baseline exists yet, tiacore refuses to save a partial baseline for
 those runs. When a baseline exists, Playwright applies those options after
-tiacore selects the affected tests, so a run can leave out a selected test;
-tiacore then does not save the graph, warns which selected tests reported no
-result, and selects them again in the next run, where the same shard can leave
-them out again. Split Playwright work across lanes with separate `--cache-dir`
-and `--runner` values instead.
+tiacore selects the affected tests. If a selected test reports no result,
+tiacore keeps the previous graph and selects the test again on the next run. To
+split Playwright work, give each lane its own `cacheDir` or `name` in
+`TiaPlaywrightOptions`.
 
 ## Runner and lane parallelism
 
@@ -249,14 +247,13 @@ and `--runner` values instead.
 - The workspace adapter runs independent commands or adapters concurrently and
   serializes matching `resourceLocks`.
 
-Use resource locks for scarce or stateful infrastructure such as Android
-emulators, databases, ports, and performance hosts. A lock should name the
-resource, not the test framework.
+Use resource locks for shared databases or fixed server ports. Name the resource
+that the lanes share.
 
 ## Cross-process evidence
 
 Browser tests can attribute API and worker code reached during one test by
-sharing a bounded correlation directory:
+sharing a bounded correlation directory.
 
 ```ts
 // Playwright runner
@@ -283,17 +280,17 @@ merges emitted files into that spec's dependency attachment. Give concurrent
 lanes separate evidence directories. The collector ignores malformed, oversized,
 and symlinked events rather than trusting arbitrary filesystem content.
 
-## Platform qualification
+## Check your CI platform
 
-The release gate runs the real Node adapter plus storage, path, source-map,
-coverage, k6, Maestro, and Gradle boundary tests on Linux, Windows, and macOS.
-Bun runs on all three systems in the compatibility workflow. Chromium-backed
-Playwright and Vitest Browser Mode have a dedicated job that installs the
-browser explicitly instead of relying on a runner image.
+Use a Node.js version and runner image covered by the
+[native addon platform table](../public-api.md#native-addon-loading). The
+[repository CI workflow](../../.github/workflows/ci.yml) runs the JavaScript
+test matrix on Ubuntu with Node.js 22.12, 24, and 26. It installs Bun and
+Chromium for runner tests. A separate matrix compiles the addon for five
+targets.
 
-Do not infer platform support from path-string unit tests alone. The native
-record, replay, changed-file, command-failure, and process-spawn paths must pass
-at the exact release candidate.
+Run a record and replay cycle on your own CI image before sharing a baseline
+across jobs.
 
 ## Worktrees and concurrent writers
 
@@ -314,7 +311,7 @@ baseline.
 
 Normal branch and release-candidate jobs should restore the newest compatible
 ancestral graph and run affected work. Use a deliberate full run only at a
-trusted promotion boundary:
+trusted promotion boundary.
 
 ```sh
 TIA_FRESH=1 npm test

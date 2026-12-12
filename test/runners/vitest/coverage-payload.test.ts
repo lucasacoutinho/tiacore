@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { afterEach, describe, expect, test } from 'vitest'
 
-import { expandCoverageHits } from '../../../src/engine/state/coverage.ts'
+import { mergeCoverage } from '../../../src/native/engine.ts'
 import {
   cleanupProjects,
   createProject,
@@ -119,11 +119,11 @@ describe('Vitest coverage payloads', () => {
         Array.from({ length: SOURCE_FILES }, (_, index) => `src/m${index}.ts`),
       )
       for (const [path, hits] of Object.entries(coverage)) {
-        const file = expandCoverageHits(
-          graph.coverageMaps[hits.map]!,
-          path,
-          hits,
-        )
+        const file = mergeCoverage({
+          root,
+          coverageMaps: graph.coverageMaps,
+          records: [{ [path]: hits }],
+        })[resolve(root, path)]!
         expect(Object.keys(file.s)).toEqual(Object.keys(file.statementMap))
         expect(Object.keys(file.f)).toEqual(Object.keys(file.fnMap))
         expect(Object.keys(file.b)).toEqual(Object.keys(file.branchMap))

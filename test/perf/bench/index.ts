@@ -1,5 +1,5 @@
 import { cli } from './cli.ts'
-import { effect } from './effect.ts'
+import { asyncVitest } from './async.ts'
 import { cold, warm } from './engine.ts'
 import { protocol } from './protocol.ts'
 import { restore } from './restore.ts'
@@ -12,7 +12,7 @@ export const workloads: readonly Workload[] = [
   cold,
   warm,
   vitest,
-  effect,
+  asyncVitest,
   protocol,
   store,
   restore,

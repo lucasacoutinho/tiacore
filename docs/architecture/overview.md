@@ -1,95 +1,101 @@
 # Architecture
 
-tiacore selects the tests a change can affect and replays cached results for the
-rest. When the evidence for a decision is uncertain, it runs more tests, never
-fewer. This page describes how the package is built. The rules for writing code
-in it are in [Effect conventions](effect-conventions.md).
+The Rust engine plans which tests to run and owns the graph it uses to make that
+decision. TypeScript adapters call the engine through the napi-rs v3 addon. The
+standalone CLI runs the native adapters. The pytest SDK sends dependency graphs
+to the CLI through the JSON protocol. If the evidence cannot justify a skip, the
+engine selects more work.
 
-## Layers
+## Rust workspace
 
-`src/` is split into layers. Each layer may import only the layers listed for it
-in the conventions, and `archer.config.ts` enforces that.
+[`Cargo.toml`](../../Cargo.toml) lists 13 workspace crates.
+`cargo metadata --no-deps --format-version 1 | jq '.workspace_members | length'`
+reports the count.
 
-- `core` holds the pure decisions: path normalization, test selection, replay,
-  partition merge, the verification verdict and the public types. It uses no
-  Effect and no Node built-ins, so it can be modeled in Lean.
-- `probe` runs inside test workers. It turns coverage counters into per-test
-  windows with plain TypeScript, because it runs on every test.
-- `evidence` is a small SDK that application code uses to report dependencies
-  across processes, for example from a server under Playwright.
-- `wire` holds the Effect Schemas, decoders and the four tagged errors.
-- `host` runs Effect programs for the Promise-based public API and carries the
-  observability layers (devtools, OTLP, trace and metrics files, crash reports).
-  A process has one host runtime.
-- `engine` is the Effect shell around `core`: the graph store, baselines,
-  planning, coverage, framework edges, artifacts and scheduling.
-- `runners` has one directory per runner: Vitest, Playwright, Node, Bun, the
-  TypeScript adapter kit, k6, Gradle and Maestro.
-- `assurance` holds differential verification, adapter certification and the
-  workspace orchestrator.
-- `cli` is the `tiacore` command, built on Effect's CLI module.
-- `entries` has one thin file per `package.json` export.
+| Crate               | Responsibility                                                                                     |
+| ------------------- | -------------------------------------------------------------------------------------------------- |
+| `tiacore-scalar`    | Dependency-free `#![no_std]` scalar decision functions.                                            |
+| `tiacore-core`      | Runtime and protocol selection, replay, coverage windows, graph merge, and verification decisions. |
+| `tiacore-wire`      | Runtime and protocol graph types, wire validation, and errors.                                     |
+| `tiacore-store`     | Segmented graph storage and updates from runner observations.                                      |
+| `tiacore-artifacts` | Archive encoding, attestations, publication, and artifact restore.                                 |
+| `tiacore-observe`   | Spans, metrics, exporters, devtools, and crash reports.                                            |
+| `tiacore-engine`    | Baseline capture, graph restore, prepare and commit, and framework dependency edges.               |
+| `tiacore-adapters`  | Discovery, selection, and execution for Go, Cargo, Gradle with JUnit, Maestro, and k6.             |
+| `tiacore-assurance` | Differential verification, adapter certification, and workspace scheduling.                        |
+| `tiacore-cli`       | Command parsing and execution.                                                                     |
+| `tiacore-napi`      | Node-API bindings for the native engine and CLI.                                                   |
+| `tiacore-ephyra`    | Coverage-guided generators and properties for Rust APIs.                                           |
+| `tiacore-tear-host` | Rust suites for deterministic simulation with Tear.                                                |
 
-Effect is internal. Public entry points take and return plain values, Promises
-and interfaces, and no Effect type reaches a public declaration file.
+## TypeScript layers
+
+Archer enforces local imports with [`archer.config.ts`](../../archer.config.ts).
+
+| Directory      | Responsibility                                                          | Other local layers it can import                        |
+| -------------- | ----------------------------------------------------------------------- | ------------------------------------------------------- |
+| `src/core`     | Public types, contract constants, and shared helpers.                   | None                                                    |
+| `src/evidence` | Cross-process correlation and dependency evidence for application code. | None                                                    |
+| `src/probe`    | In-worker instrumentation and per-test coverage windows.                | `core`                                                  |
+| `src/native`   | Addon loading, native calls, and error translation.                     | `core`                                                  |
+| `src/runners`  | Vitest, Playwright, Node, Bun, and custom runtime adapters.             | `core`, `native`, `probe`, `evidence`                   |
+| `src/entries`  | ESM re-exports and the CLI launcher.                                    | Public entry modules and the implementation they expose |
+
+Archer rejects cycles and imports from implementation modules back into
+`src/entries`. The native loader can resolve platform-dependent paths at
+runtime. The public API exposes plain values, interfaces, and Promises.
 
 ## A run
 
-1. **Prepare.** The runner reads the stored graph, captures a baseline (the git
-   commit plus a hash of every changed file, or a filesystem snapshot outside
-   git) and computes a structural fingerprint from configuration and lockfiles.
-   If a configured artifact source has a better graph, it is restored first.
-2. **Plan.** `core` compares the change set with the graph's dependency edges. A
-   test runs when a file it depends on changed, when it failed last time, or
-   when its file changed. A change the graph does not know, a structural file or
-   an incompatible fingerprint makes the run a full run.
-3. **Run.** The runner executes the selected tests and replays the cached
-   results of the others into the runner's own reporting.
-4. **Record.** Each executed test reports the files it touched, from coverage
-   windows, module graphs, framework edges or evidence events. When a test's
-   evidence is incomplete, the run commits nothing.
-5. **Commit.** The new observations fold into the graph. A file whose every test
-   ran replaces its evidence. A file with replayed tests keeps the evidence
-   those tests had. The commit holds a cross-process lock and merges with a
-   concurrent writer when their changes do not overlap.
+1. The engine reads the stored graph and captures a Git or filesystem baseline.
+   A configured artifact provider can supply a reusable graph.
+2. The engine compares the change set and the structural fingerprint against the
+   baseline. Changed dependencies and previous failures select tests. Unknown or
+   structural changes can select the full suite.
+3. The adapter runs the selected tests and replays cached outcomes where its
+   [capability contract](capability-contract.md) allows.
+4. The adapter sends normalized observations to the engine. A complete file run
+   replaces its evidence. A partial file run preserves evidence for replayed
+   cases. Incomplete results prevent commit.
+5. The store locks the commit, checks the current generation, and merges
+   compatible updates. A conflicting commit leaves the valid graph in place.
 
 ## The graph store
 
-The graph lives in `.tia/` as a small manifest, `state.json`, and
-content-addressed objects under `objects/`. Each record family (results, test
-edges, file edges, coverage, collection files and the working-tree list) is
-split into 64 stable key buckets. Each bucket is one object named by its
-SHA-256, so a small update rewrites only the buckets it touches. A bucket holds
-at most 20 MiB.
+The store writes `state.json` and content-addressed objects under `objects/` in
+the runner's cache. Each record family has 64 key buckets. The store limits each
+bucket to 20 MiB and names the object by its SHA-256 digest. A small update
+writes the affected buckets and atomically replaces the manifest.
 
-Readers check the manifest's generation and every object's size, digest and
-entry count. Anything missing, corrupt or inconsistent reads as no graph, and
-the next run is a full run. Unreferenced objects stay for 24 hours so a reader
-of the previous manifest never loses an object to a concurrent commit.
+Readers check the manifest and each object's size, digest, and entry count.
+Missing or inconsistent data triggers a full run. The store keeps unreferenced
+objects for 24 hours so concurrent readers can finish with the previous
+manifest.
 
-Coverage stores each file's static Istanbul maps once, keyed by a digest of the
-map, and each test keeps only the counters it advanced. Stored size therefore
-grows with the counters tests touch, not with tests times source size.
+Each static Istanbul map appears once in `coverageMaps`, keyed by digest.
+Per-test and collection coverage record the counters that advanced.
 
-## Portability
+## Portable graphs
 
-Other languages integrate through a versioned protocol, not a shared binary. The
-impact graph format, its JSON Schemas and the planning rules are specified in
-`docs/protocol/` with its `schemas/`, and `docs/protocol/conformance/` holds
-vectors every implementation must reproduce. The Python and Go SDKs in `sdks/`
-pass them, and `tiacore certify` checks an adapter against the kit.
-JavaScript-only data, such as coverage counters, stays out of the portable
-graph.
+The [protocol version 1 reference](../protocol/protocol-v1.md) specifies the
+runner-neutral impact graph. Applications exchange suite dependencies and impact
+plans through this format. JavaScript coverage and cached test outcomes belong
+to the runtime graph. `npm run check:vectors` checks the protocol vectors.
+`tiacore certify` checks the evidence behind an adapter's declared capabilities.
 
-## Correctness
+## Verification boundaries
 
-- The selection kernel, replay, coverage windows, partition merge, the
-  verification verdict, path normalization and the graph update are modeled in
-  Lean in `proofs/`. A Lean executable that evaluates the selection model checks
-  the TypeScript selection against the conformance vectors and a fuzz run
-  (`npm run check:proofs`). Every theorem is audited for axioms beyond Lean's
-  standard three.
-- Differential tests compare 2.0 with the published 1.2.1 wherever behavior is
-  meant to match.
-- `tiacore verify` checks a real project: it runs a selective and a full run and
-  fails when the selective run missed a test the full run shows it needed.
+| Command                | Boundary                                                                                                                                                                                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run check:anneal` | Anneal verifies the MIR of `tiacore-scalar` against the Lean 4 specs in [`proofs/anneal`](../../proofs/anneal). CI checks Receipt v3 for `crate_verified`, an empty `taint_reasons` array, and `linux_bwrap` elaboration.                         |
+| `npm run check:verus`  | Verus checks specifications and proofs in `tiacore-core` with SMT. It reports 181 verified and 0 errors. CI rejects `external_body`, `admit()`, and `assume()` in the crate source.                                                               |
+| `npm run check:proofs` | Lean 4 proves properties of the models in [`proofs/Tia`](../../proofs/Tia). The command audits theorem axioms and checks 500 committed vectors against the Lean model and compares the Rust selection kernel with Lean on 20,000 generated cases. |
+| `npm run test:ephyra`  | Ephyra validates generators and explores Rust API behavior with coverage-guided properties, including store, wire, artifact, engine, and assurance behavior.                                                                                      |
+| `npm run test:tear`    | Tear simulates multi-step lifecycles across the Rust host and TypeScript runner suites. A pinned replay exercises the verification bug where a change removes the last dependency edge.                                                           |
+
+Anneal and Verus check code within their proof boundaries. The Lean model
+supplies an independent selection implementation for differential checks. Ephyra
+exercises Rust API inputs, while Tear varies sequences of operations across
+storage and runner boundaries. `tiacore verify` compares a real project's
+selective run with a fresh full run. See
+[Differential verification](../guides/verification.md).

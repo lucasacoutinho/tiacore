@@ -5,6 +5,93 @@ follow Semantic Versioning.
 
 ## Unreleased
 
+## 3.0.0 - 2026-12-12
+
+The Rust engine now handles test selection, graph storage, artifacts,
+verification, and CLI execution. The TypeScript and JavaScript integrations load
+the engine through a native addon. See
+[Migrate from 2.x to 3.0](docs/migration/2.x-to-3.0.md) for installation, cache
+compatibility, and rollback instructions.
+
+### Breaking changes
+
+- Keep optional npm dependencies enabled so the platform binary installs. Linux
+  builds require glibc.
+- Replace the Gradle, Maestro, and k6 npm subpaths with the corresponding
+  standalone CLI commands.
+- Update Go imports to `github.com/lucasacoutinho/tiacore/v3/sdks/go`. The Go
+  and Python SDKs require the native CLI.
+- Vitest no longer tracks Effect fibers. Await or stop detached work before each
+  test returns.
+
+### Added
+
+- The Rust adapter for `tiacore cargo` uses `cargo metadata` to select affected
+  workspace packages for `cargo test`.
+- The Gradle, Maestro, and k6 adapters use only Rust. `tiacore gradle` selects
+  test classes and reads JUnit XML reports. `tiacore maestro` selects flows and
+  `tiacore k6` selects profiles. None of these commands requires Node.js.
+- The native `tiacore go` adapter discovers packages, runs `go test`, and
+  records verification snapshots. The Go SDK in `sdks/go` delegates to this
+  command.
+- The `tiacore-pytest` runner and the `pytest11` plugin (`pytest --tia`) use the
+  Rust engine to select test files. The SDK combines static imports with dynamic
+  traces from PEP 669 `sys.monitoring` on Python 3.12+ or `sys.settrace` on
+  Python 3.10 and 3.11.
+- Five optional npm packages ship the napi-rs addon and the standalone `tiacore`
+  binary. `resolveNativeCliPath()` returns the path to the binary.
+- GitHub Releases include four CLI tarballs, a Windows ZIP, the `tiacore-pytest`
+  wheel and source distribution, and `SHA256SUMS.txt`. `scripts/install.sh`
+  verifies and installs the CLI on Linux and macOS.
+- Tear runs a multi-process deterministic simulation of concurrent commits and
+  lock recovery in `test/tear/concurrent-store.tear.ts`.
+  `scripts/check-tear-pins.ts` replays the tokens in `tear.pins.json`.
+- CI runs native smoke tests on macOS arm64, Windows x64, and Linux arm64. The
+  static checks also test the standalone archive and installer on Linux x64.
+
+### Changed
+
+- Verus proved 181 verification conditions in `tiacore-core`, up from 154. It
+  reported 0 errors. The source contains no `external_body`, `admit()`, or
+  `assume()`.
+- `tiacore-store` reads and writes segments in parallel using typed records. The
+  Node.js binding loads `plan.graph` on demand.
+
+### Fixed
+
+- The root Go module now lets consumers install the SDK and `tiacore-go` from
+  the same v3 release tag as the native CLI.
+- `fs.globSync` now receives an `exclude` predicate that works on Node.js 22.12.
+- On Windows, Git baselines and native adapters strip the verbatim path prefix
+  `\\?\`. Git baseline discovery also handles CRLF line endings.
+
+## 3.0.0-rc.1 - 2026-12-11
+
+### Changed
+
+- Move planning, graph storage, artifacts, assurance, and CLI execution to Rust.
+  The ESM entry points load a napi-rs v3 addon with binaries for five platform
+  targets. The native store reads compatible runtime graphs with schema 6.
+- Add Anneal MIR verification for `tiacore-scalar` and Verus SMT verification
+  for `tiacore-core`. Check the Rust selection kernel against the Lean 4 model
+  with committed vectors and differential fuzzing. Exercise Rust APIs with
+  Ephyra and runner and storage lifecycles with Tear.
+
+### Removed
+
+- Remove the Python and Go SDKs and the Gradle, k6, and Maestro adapters,
+  subpaths, and CLI commands.
+- Remove the Effect runtime and `@effect/vitest` fiber tracking. Vitest
+  continues to support plain JavaScript async tests.
+
+### Fixed
+
+- Keep prior dependency edges and cached failures in an optional runtime
+  verification snapshot `baseline`. The selection audit can still account for a
+  changed file after the run removes its last recorded dependency.
+
+See [Migrate from 2.x to 3.0](docs/migration/2.x-to-3.0.md).
+
 ## 2.3.0 - 2026-11-27
 
 ### Added

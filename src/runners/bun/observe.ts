@@ -1,13 +1,14 @@
+import { readFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
 
-import * as Effect from 'effect/Effect'
-import * as FileSystem from 'effect/FileSystem'
-
 import type { CachedTestResult } from '../../core/runtime.ts'
-import type { TiaObservation } from '../../engine/core.ts'
-import { slash } from '../../engine/host-path.ts'
-import { runProcess } from '../../engine/process.ts'
-import type { HostServices } from '../../host/runtime.ts'
+import type { TiaObservation } from '../../core/core-options.ts'
+import { slash } from '../../native/paths.ts'
+import {
+  mapConcurrent,
+  runProcess,
+  temporaryDirectory,
+} from '../shared/process.ts'
 import {
   childEnvironment,
   groupBy,
@@ -45,20 +46,16 @@ function escapeRegExp(value: string): string {
  * usable report (spawn error, missing or malformed results.xml, missing
  * lcov.info when coverage is requested) is a failed execution with no cases.
  */
-const executeBun = (
+async function executeBun(
   context: BunContext,
   files: readonly string[],
   pattern: string,
   coverage: boolean,
-): Effect.Effect<BunExecution, never, HostServices> =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const temporary = yield* fs.makeTempDirectoryScoped({
-        prefix: 'tiacore-bun-run-',
-      })
+): Promise<BunExecution> {
+  try {
+    return await temporaryDirectory('tiacore-bun-run-', async (temporary) => {
       const junitPath = join(temporary, 'results.xml')
-      const outcome = yield* runProcess({
+      const outcome = await runProcess({
         args: [
           'test',
           `--test-name-pattern=${pattern}`,
@@ -79,17 +76,23 @@ const executeBun = (
         stdio: 'capture',
         timeoutMs: context.timeoutMs ?? EXECUTION_TIMEOUT_MS,
       })
-      const report = yield* fs.readFileString(junitPath)
-      const cases = yield* Effect.try(() => parseBunJunit(context.root, report))
-      // Bun omits lcov.info when a test file imports no project source files.
+      const cases = parseBunJunit(
+        context.root,
+        await readFile(junitPath, 'utf8'),
+      )
       const coverageFiles = coverage
         ? parseBunLcov(
             context.root,
-            yield* fs.readFileString(join(temporary, 'lcov.info')).pipe(
-              Effect.catchIf(
-                (error) => error.reason._tag === 'NotFound',
-                () => Effect.succeed(''),
-              ),
+            await readFile(join(temporary, 'lcov.info'), 'utf8').catch(
+              (error: unknown) => {
+                if (
+                  error instanceof Error &&
+                  'code' in error &&
+                  error.code === 'ENOENT'
+                )
+                  return ''
+                throw error
+              },
             ),
           )
         : []
@@ -98,16 +101,17 @@ const executeBun = (
         coverageFiles,
         output: outcome.output,
         success: outcome.code === 0,
-      } satisfies BunExecution
-    }),
-  ).pipe(
-    Effect.orElseSucceed((): BunExecution => ({
+      }
+    })
+  } catch {
+    return {
       cases: [],
       coverageFiles: [],
       output: 'bun produced no usable report',
       success: false,
-    })),
-  )
+    }
+  }
+}
 
 /**
  * What a run that selected one case shows about it. Only the case's own entry
@@ -134,18 +138,15 @@ function selectedCaseObservation(
   return observationOf(result, [selected.file, ...execution.coverageFiles])
 }
 
-const observeCandidate = Effect.fnUntraced(function* (
-  context: BunContext,
-  candidate: BunCase,
-) {
-  const execution = yield* executeBun(
+async function observeCandidate(context: BunContext, candidate: BunCase) {
+  const execution = await executeBun(
     context,
     [resolve(context.root, candidate.file)],
     `^${escapeRegExp(candidate.fullName)}$`,
     true,
   )
   return selectedCaseObservation(execution, candidate)
-})
+}
 
 /**
  * Observes test files: one discovery process per file (a pattern that matches
@@ -153,23 +154,20 @@ const observeCandidate = Effect.fnUntraced(function* (
  * process per discovered case. Files run in parallel, the cases of one file in
  * order.
  */
-export const observeBunFiles = Effect.fnUntraced(function* (
+export async function observeBunFiles(
   context: BunContext,
   files: readonly string[],
 ) {
   if (files.length === 0) {
     return { complete: true, observations: [] } satisfies FileObservations
   }
-  const discoveries = yield* Effect.forEach(
+  const discoveries = await mapConcurrent(
     files,
-    (file) =>
-      executeBun(context, [file], 'a^', false).pipe(
-        Effect.map((execution) => ({
-          execution,
-          file: slash(relative(context.root, file)),
-        })),
-      ),
-    { concurrency: context.concurrency },
+    context.concurrency,
+    async (file) => ({
+      execution: await executeBun(context, [file], 'a^', false),
+      file: slash(relative(context.root, file)),
+    }),
   )
   const discovered: BunCase[] = []
   const observations: TiaObservation[] = []
@@ -188,58 +186,56 @@ export const observeBunFiles = Effect.fnUntraced(function* (
   }
 
   const groups = groupBy(discovered, (candidate) => candidate.file)
-  const perFile = yield* Effect.forEach(
+  const perFile = await mapConcurrent(
     [...groups.values()],
-    (candidates) =>
-      Effect.gen(function* () {
-        const fileObservations: TiaObservation[] = []
-        for (const candidate of candidates) {
-          fileObservations.push(yield* observeCandidate(context, candidate))
-        }
-        return fileObservations
-      }),
-    { concurrency: context.concurrency },
+    context.concurrency,
+    async (candidates) => {
+      const fileObservations: TiaObservation[] = []
+      for (const candidate of candidates) {
+        fileObservations.push(await observeCandidate(context, candidate))
+      }
+      return fileObservations
+    },
   )
   observations.push(...perFile.flat())
   return {
     complete: true,
     observations: withSingleModuleFailures(observations),
   } satisfies FileObservations
-})
+}
 
-const observeCachedCase = Effect.fnUntraced(function* (
+async function observeCachedCase(
   context: BunContext,
   cached: CachedTestResult,
 ) {
-  const execution = yield* executeBun(
+  const execution = await executeBun(
     context,
     [resolve(context.root, cached.file)],
     `^${escapeRegExp(cached.fullName)}$`,
     true,
   )
   return selectedCaseObservation(execution, cached)
-})
+}
 
 /** Re-runs affected cached cases, grouped by file: files in parallel, cases in order. */
-export const observeBunCachedCases = Effect.fnUntraced(function* (
+export async function observeBunCachedCases(
   context: BunContext,
   cached: readonly CachedTestResult[],
 ) {
   const groups = groupBy(cached, (result) => result.file)
-  const perFile = yield* Effect.forEach(
+  const perFile = await mapConcurrent(
     [...groups.values()],
-    (results) =>
-      Effect.gen(function* () {
-        const observations: TiaObservation[] = []
-        for (const result of results) {
-          observations.push(yield* observeCachedCase(context, result))
-        }
-        return observations
-      }),
-    { concurrency: context.concurrency },
+    context.concurrency,
+    async (results) => {
+      const observations: TiaObservation[] = []
+      for (const result of results) {
+        observations.push(await observeCachedCase(context, result))
+      }
+      return observations
+    },
   )
   return {
     complete: true,
     observations: withSingleModuleFailures(perFile.flat()),
   } satisfies FileObservations
-})
+}

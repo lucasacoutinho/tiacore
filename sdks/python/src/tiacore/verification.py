@@ -10,7 +10,6 @@ Nothing here runs when neither variable is set.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import tempfile
 import xml.etree.ElementTree as ElementTree
@@ -20,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Iterator, Mapping, Sequence
 
-from .protocol import sorted_utf16
+from ._io import atomic_write, json_bytes
 
 DIRECTORY_ENV = "TIA_VERIFICATION_DIRECTORY"
 PHASE_ENV = "TIA_VERIFICATION_PHASE"
@@ -54,7 +53,7 @@ def verification_target(
         raise ValueError(f"{DIRECTORY_ENV} and {PHASE_ENV} must be set together")
     if phase not in ("selective", "full"):
         raise ValueError(f"{PHASE_ENV} must be selective or full")
-    return VerificationTarget(directory=Path(directory), phase=phase)
+    return VerificationTarget(directory=Path(directory).resolve(), phase=phase)
 
 
 def runner_name(adapter: str, root: Path, state_path: Path) -> str:
@@ -196,7 +195,7 @@ def write_snapshot(
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{snapshot_name(runner, graph['fingerprint'])}.json"
     snapshot = {
-        "executedTestIds": sorted_utf16(outcomes),
+        "executedTestIds": sorted(outcomes, key=lambda value: value.encode("utf-16-be")),
         "generatedAt": datetime.now(timezone.utc)
         .isoformat(timespec="milliseconds")
         .replace("+00:00", "Z"),
@@ -209,13 +208,5 @@ def write_snapshot(
         "success": success,
         "suiteOutcomes": dict(outcomes),
     }
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        temporary.write_text(
-            f"{json.dumps(snapshot, separators=(',', ':'), sort_keys=True)}\n",
-            encoding="utf-8",
-        )
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_write(path, json_bytes(snapshot))
     return path

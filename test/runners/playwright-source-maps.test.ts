@@ -15,6 +15,7 @@ import {
   sourceMapFiles,
 } from '../../src/runners/playwright/source-maps.ts'
 import { assertNoLeak } from '../support/leak.ts'
+import { failedDownloadOrigin } from './support/failed-download.ts'
 
 // Spelled in pieces so the test runner does not treat them as this file's own map.
 const DIRECTIVE = ['//#', 'sourceMappingURL='].join(' ')
@@ -412,8 +413,9 @@ describe('whole-script attribution over HTTP', () => {
       sourceMapFiles(`${origin}/public/x.js`, root),
     ).resolves.toEqual(['public/x.js'])
 
+    const unavailable = await failedDownloadOrigin()
     await expect(
-      sourceMapFiles('http://127.0.0.1:9/never.js', root),
+      sourceMapFiles(`${unavailable}/never.js`, root),
     ).resolves.toEqual([])
   })
 

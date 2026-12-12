@@ -1,14 +1,19 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { describe, expect, test } from 'vitest'
 
-import { compareProtocolSnapshots } from '../../src/assurance/verify/protocol-compare.ts'
 import {
-  accuracyReceipt,
-  comparePhases,
-  performanceReceipt,
-  phaseResult,
-} from '../../src/assurance/verify/receipt.ts'
-import { readSnapshot } from '../../src/assurance/verify/snapshot-read.ts'
+  readVerificationSnapshot,
+  runVerification,
+} from '../../src/native/assurance.ts'
+import type {
+  TiaPhaseSnapshot,
+  TiaVerificationPhase,
+} from '../../src/core/verification.ts'
 import {
+  compareSnapshots as compareProtocolSnapshots,
   exampleSnapshot,
   protocolGraph,
   protocolPlan,
@@ -16,6 +21,47 @@ import {
   SUITE_A,
   SUITE_B,
 } from './support.ts'
+
+function readSnapshot(value: unknown, phase: TiaVerificationPhase) {
+  const directory = mkdtempSync(join(tmpdir(), 'tia-read-snapshot-'))
+  const path = join(directory, 'snapshot.json')
+  try {
+    writeFileSync(path, JSON.stringify(value))
+    const decoded = readVerificationSnapshot(path)
+    return decoded.phase === phase ? decoded : null
+  } catch {
+    return null
+  } finally {
+    rmSync(directory, { force: true, recursive: true })
+  }
+}
+
+function verifyPhases(selective: TiaPhaseSnapshot[], full: TiaPhaseSnapshot[]) {
+  const directory = mkdtempSync(join(tmpdir(), 'tia-protocol-verify-'))
+  try {
+    writeFileSync(join(directory, 'selective.json'), JSON.stringify(selective))
+    writeFileSync(join(directory, 'full.json'), JSON.stringify(full))
+    writeFileSync(
+      join(directory, 'runner.cjs'),
+      `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const phase = process.env.TIA_VERIFICATION_PHASE;
+      const target = path.join(process.env.TIA_VERIFICATION_DIRECTORY, phase);
+      fs.mkdirSync(target, { recursive: true });
+      JSON.parse(fs.readFileSync(phase + '.json', 'utf8')).forEach((snapshot, i) =>
+        fs.writeFileSync(path.join(target, i + '.json'), JSON.stringify(snapshot)));
+    `,
+    )
+    return runVerification({
+      command: process.execPath,
+      arguments: ['runner.cjs'],
+      cwd: directory,
+    })
+  } finally {
+    rmSync(directory, { force: true, recursive: true })
+  }
+}
 
 const selectiveOf = (changed: string[], selected: string[]) =>
   protocolSnapshot('selective', {
@@ -253,22 +299,13 @@ describe('suite-granular verification', () => {
 
 describe('suite-granular receipts', () => {
   test('a protocol full plan is a fallback and its cached suites are replayed', () => {
-    const selective = {
-      duration: 1,
-      snapshots: [
-        protocolSnapshot('selective', {
-          executedTestIds: [SUITE_A, SUITE_B],
-          plan: protocolPlan('full', [SUITE_A, SUITE_B]),
-        }),
-      ],
-      status: 0,
-    }
-    const full = {
-      duration: 2,
-      snapshots: [protocolSnapshot('full')],
-      status: 0,
-    }
-    expect(performanceReceipt(selective, full)).toMatchObject({
+    const selective = protocolSnapshot('selective', {
+      executedTestIds: [SUITE_A, SUITE_B],
+      plan: protocolPlan('full', [SUITE_A, SUITE_B]),
+    })
+    const full = protocolSnapshot('full')
+    const receipt = verifyPhases([selective], [full])
+    expect(receipt.performance).toMatchObject({
       fallbacks: [
         {
           reason: 'policy requires a full run',
@@ -279,7 +316,7 @@ describe('suite-granular receipts', () => {
       selectiveExecutedTests: 2,
       selectiveReplayedTests: 0,
     })
-    expect(phaseResult(selective).metrics).toEqual([
+    expect(receipt.phases.selective.metrics).toEqual([
       {
         executedTests: 2,
         mode: 'record',
@@ -288,12 +325,8 @@ describe('suite-granular receipts', () => {
         runner: 'k6:.tia/k6/graph.json',
       },
     ])
-    const partial = {
-      duration: 1,
-      snapshots: [protocolSnapshot('selective')],
-      status: 0,
-    }
-    expect(performanceReceipt(partial, full)).toMatchObject({
+    const partial = verifyPhases([protocolSnapshot('selective')], [full])
+    expect(partial.performance).toMatchObject({
       executionReduction: 0.5,
       fallbacks: [],
       selectiveReplayedTests: 1,
@@ -301,7 +334,7 @@ describe('suite-granular receipts', () => {
   })
 
   test('counts suites in the accuracy of a command that runs several kinds of runner', () => {
-    const phases = comparePhases(
+    const phases = verifyPhases(
       [
         protocolSnapshot('selective'),
         exampleSnapshot('selective', undefined, 'vitest:fixture'),
@@ -316,7 +349,7 @@ describe('suite-granular receipts', () => {
       'suite',
       undefined,
     ])
-    expect(accuracyReceipt(phases.runners)).toMatchObject({
+    expect(phases.accuracy).toMatchObject({
       executedTests: 1,
       expectedTests: 1,
       missedTests: 0,
@@ -324,7 +357,7 @@ describe('suite-granular receipts', () => {
   })
 
   test('a runner cannot change kind between phases', () => {
-    const phases = comparePhases(
+    const phases = verifyPhases(
       [protocolSnapshot('selective', {}, 'x')],
       [exampleSnapshot('full', undefined, 'x')],
     )

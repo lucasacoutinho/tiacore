@@ -8,34 +8,40 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { afterEach, describe, expect, it } from '@effect/vitest'
-import * as Arbitrary from 'effect/Arbitrary'
-import * as Schema from 'effect/Schema'
+import { afterEach, describe, expect, it } from 'vitest'
+import * as fc from 'fast-check'
 
 import {
-  databaseEdges,
-  tablesFromSql,
-} from '../../../src/engine/edges/database.ts'
-import { matchingFiles } from '../../../src/engine/edges/files.ts'
-import {
-  frameworkAdapters,
+  frameworkAdapter,
   frameworkFingerprint,
-} from '../../../src/engine/edges/index.ts'
-import { resolveFrameworkEdges } from '../../../src/engine/edges/resolve.ts'
-import { subprocessEdges } from '../../../src/engine/edges/subprocess.ts'
+  matchingFrameworkFiles as matchingFiles,
+  resolveFrameworkEdges as resolveEdges,
+  tablesFromSql,
+} from '../../../src/native/framework.ts'
 import type {
   TiaFrameworkEdgeAdapter,
   TiaFrameworkEdgeContext,
   TiaFrameworkOptions,
-} from '../../../src/engine/edges/types.ts'
-import { viewEdges } from '../../../src/engine/edges/views.ts'
+} from '../../../src/core/framework.ts'
+
+const databaseEdges = (
+  database: NonNullable<TiaFrameworkOptions['database']>,
+) => frameworkAdapter('database', { database })
+const viewEdges = (views: NonNullable<TiaFrameworkOptions['views']>) =>
+  frameworkAdapter('views', { views })
+const subprocessEdges = (
+  subprocess: NonNullable<TiaFrameworkOptions['subprocess']>,
+) => frameworkAdapter('subprocess', { subprocess })
+const resolveFrameworkEdges = (
+  adapters: TiaFrameworkEdgeAdapter[],
+  context: TiaFrameworkEdgeContext,
+) => resolveEdges({ adapters }, context, () => {})
+
 import { assertNoLeak } from '../../support/leak.ts'
 import { legacy } from '../../support/legacy.ts'
 
 interface Legacy {
   databaseEdges: typeof databaseEdges
-  frameworkAdapters: typeof frameworkAdapters
-  frameworkFingerprint: typeof frameworkFingerprint
   matchingFiles: typeof matchingFiles
   resolveFrameworkEdges: typeof resolveFrameworkEdges
   subprocessEdges: typeof subprocessEdges
@@ -206,7 +212,9 @@ describe('resolveFrameworkEdges', () => {
 })
 
 const adapterNames = (options: TiaFrameworkOptions | undefined) =>
-  frameworkAdapters(options).map((adapter) => adapter.name)
+  (JSON.parse(frameworkFingerprint(options)) as Array<{ name: string }>).map(
+    (adapter) => adapter.name,
+  )
 
 describe('frameworkAdapters', () => {
   it('orders views, database, subprocess, then custom adapters', () => {
@@ -225,15 +233,14 @@ describe('frameworkAdapters', () => {
       }),
     ).toEqual(['views', 'database', 'subprocess', 'mine', 'other'])
     expect(adapterNames({ adapters: custom })).toEqual(['mine'])
-    expect(frameworkAdapters({ adapters: custom })[0]).toBe(custom)
   })
 
   it('fingerprints names and fingerprints in adapter order', () => {
-    const adapters = frameworkAdapters({
-      adapters: [{ name: 'mine', resolve: () => [] }],
+    const adapters = {
+      adapters: [{ name: 'mine', fingerprint: 'custom', resolve: () => [] }],
       database: true,
       views: { extensions: ['md'], roots: ['docs'] },
-    })
+    }
     const fingerprint = frameworkFingerprint(adapters)
     expect(fingerprint).toBe(frameworkFingerprint(adapters))
     expect(JSON.parse(fingerprint)).toEqual([
@@ -261,11 +268,14 @@ describe('frameworkAdapters', () => {
         }),
         name: 'database',
       },
-      { fingerprint: '', name: 'mine' },
+      { fingerprint: 'custom', name: 'mine' },
     ])
-    expect(frameworkFingerprint(adapters.toReversed()) === fingerprint).toBe(
-      false,
-    )
+    expect(
+      frameworkFingerprint({
+        ...adapters,
+        adapters: [{ ...adapters.adapters[0]!, fingerprint: 'changed' }],
+      }),
+    ).not.toBe(fingerprint)
   })
 })
 
@@ -374,9 +384,9 @@ describe('database edges', () => {
     ).toEqual(['public.users', 'users'])
   })
 
-  const sqlish = Arbitrary.array(
-    Arbitrary.schema(
-      Schema.Literals([
+  const sqlish = fc
+    .array(
+      fc.constantFrom(
         'from',
         'FROM',
         'into',
@@ -400,19 +410,19 @@ describe('database edges', () => {
         'x.y',
         ' ',
         '\n',
-      ]),
-    ),
-    { maxLength: 16 },
-  ).pipe(Arbitrary.map((parts) => parts.join(' ')))
+      ),
+      { maxLength: 16 },
+    )
+    .map((parts) => parts.join(' '))
 
-  it.prop(
-    'extracts exactly the tables 1.x extracts',
-    [sqlish],
-    ([source]) => {
-      expect(tablesFromSql(source)).toEqual(old.tablesFromSql(source))
-    },
-    { arbitrary: { runs: 1000 } },
-  )
+  it('extracts exactly the tables 1.x extracts', () => {
+    fc.assert(
+      fc.property(sqlish, (source) => {
+        expect(tablesFromSql(source)).toEqual(old.tablesFromSql(source))
+      }),
+      { numRuns: 1000 },
+    )
+  })
 
   it('keeps one cache entry per root', async () => {
     const root = project(files)

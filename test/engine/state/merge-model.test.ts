@@ -3,17 +3,20 @@ import { createHash } from 'node:crypto'
 import { describe, expect, test } from 'vitest'
 
 import type { TiaRuntimeGraph } from '../../../src/core/runtime.ts'
-import { mergePartitionedGraphs } from '../../../src/engine/state/merge.ts'
+import { mergePartitionedFragments } from '../../../src/native/store.ts'
 import { baseGraph } from '../support/graphs.ts'
+
+const mergePartitionedGraphs = (graphs: TiaRuntimeGraph[]) =>
+  mergePartitionedFragments(graphs)?.graph ?? null
 
 // Differential test of the partition merge against proofs/Tia/Merge.lean.
 // `Frag`, `accepts`, `ambiguous`, `coversAll`, `addRec`, `mergeAll` and
 // `mergeFrags` below are transcribed from the model line for line. The
 // theorems it proves (mergeAll_spec, mergeAll_conflict, merge_complete,
-// merge_missing) are then checked as properties of the TypeScript merge.
+// merge_missing) are then checked as properties of the native merge.
 //
 // Known gap: the model accepts total = 0 vacuously (every index is covered);
-// the TypeScript merge rejects it, so the generator draws total from 1..4.
+// the native merge rejects it, so the generator draws total from 1..4.
 
 interface Frag {
   baseline: string

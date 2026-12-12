@@ -21,13 +21,8 @@ describe('adapter capability contract', () => {
     expect(contract.contractVersion).toBe(1)
     expect(contract.adapters.map(({ id }) => id).sort()).toEqual([
       'bun-test',
-      'go-test',
-      'gradle-junit',
-      'k6',
-      'maestro',
       'node-test',
       'playwright',
-      'pytest',
       'vitest',
     ])
     expect(new Set(contract.adapters.map(({ id }) => id)).size).toBe(
@@ -40,18 +35,14 @@ describe('adapter capability contract', () => {
     expect(packageJson.exports).toHaveProperty('./workspace')
 
     for (const adapter of contract.adapters) {
-      if (adapter.entryPoint.startsWith('@lucasacoutinho/tiacore')) {
-        const exportKey = adapter.entryPoint.replace(
-          '@lucasacoutinho/tiacore',
-          '.',
-        )
-        expect(packageJson.exports).toHaveProperty([exportKey])
-      } else {
-        expect([
-          'go:github.com/lucasacoutinho/tiacore/v2/sdks/go',
-          'python:tiacore',
-        ]).toContain(adapter.entryPoint)
-      }
+      expect(adapter.entryPoint.startsWith('@lucasacoutinho/tiacore')).toBe(
+        true,
+      )
+      const exportKey = adapter.entryPoint.replace(
+        '@lucasacoutinho/tiacore',
+        '.',
+      )
+      expect(packageJson.exports).toHaveProperty([exportKey])
       expect(adapter.baselines.length).toBeGreaterThan(0)
       expect(adapter.boundaries.every((boundary) => boundary.length > 0)).toBe(
         true,
@@ -77,25 +68,12 @@ describe('adapter capability contract', () => {
 
   test('does not overstate Playwright or coverage fidelity', () => {
     expect(
-      contract.adapters.find(({ id }) => id === 'gradle-junit'),
-    ).toMatchObject({
-      capabilityLevel: 'static-impact',
-      nativeParallelism: true,
-      selectionGranularity: 'test-file',
-    })
-    expect(
       contract.adapters.find(({ id }) => id === 'playwright'),
     ).toMatchObject({
       cachedOutcomes: false,
       capabilityLevel: 'observed-file-tia',
       coverageReconstruction: false,
       selectionGranularity: 'test-file',
-    })
-    expect(contract.adapters.find(({ id }) => id === 'go-test')).toMatchObject({
-      cachedOutcomes: false,
-      capabilityLevel: 'static-impact',
-      nativeParallelism: true,
-      selectionGranularity: 'package',
     })
     expect(
       contract.adapters

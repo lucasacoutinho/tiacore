@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url'
 
 import type { PlaywrightTestArgs, TestType } from '@playwright/test'
 
-import { runPromise } from '../../host/runtime.ts'
 import { withTiaFixture } from './fixture.ts'
 import type { TiaPlaywrightOptions, TiaPlaywrightResult } from './types.ts'
 
@@ -26,7 +25,7 @@ export class TiaPlaywrightRunner {
    */
   async run(arguments_: string[] = []): Promise<TiaPlaywrightResult> {
     const { run } = await import('./program.ts')
-    return runPromise(run(this.options, arguments_))
+    return run(this.options, arguments_)
   }
 }
 

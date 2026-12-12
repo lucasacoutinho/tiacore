@@ -3,15 +3,11 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import * as Effect from 'effect/Effect'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import type { TiaSuiteDescriptor } from '../../src/core/protocol.ts'
-import {
-  executeSuites,
-  normalizedConcurrency,
-} from '../../src/engine/scheduling.ts'
-import { runPromise } from '../../src/host/runtime.ts'
+import { executeSuites } from '../../src/runners/shared/scheduling.ts'
+import { normalizedConcurrency } from '../../src/native/engine.ts'
 import { legacy } from '../support/legacy.ts'
 
 const temporary: string[] = []
@@ -58,22 +54,20 @@ function run(
   codes: Record<string, number> = {},
   sleep = 150,
 ) {
-  return runPromise(
-    executeSuites({
-      argumentsFor: (item) => [
-        '-e',
-        script,
-        log,
-        item.id,
-        String(codes[item.id] ?? 0),
-        String(sleep),
-      ],
-      command: process.execPath,
-      cwd: tmpdir(),
-      maxConcurrency,
-      suites,
-    }),
-  )
+  return executeSuites({
+    argumentsFor: (item) => [
+      '-e',
+      script,
+      log,
+      item.id,
+      String(codes[item.id] ?? 0),
+      String(sleep),
+    ],
+    command: process.execPath,
+    cwd: tmpdir(),
+    maxConcurrency,
+    suites,
+  })
 }
 
 async function events(log: string): Promise<string[]> {
@@ -158,48 +152,42 @@ describe('executeSuites', () => {
   })
 
   test('reports 128 for a child ended by a signal', async () => {
-    const executions = await runPromise(
-      executeSuites({
-        argumentsFor: () => ['-e', "process.kill(process.pid, 'SIGKILL')"],
-        command: process.execPath,
-        cwd: tmpdir(),
-        maxConcurrency: 1,
-        suites: [suite('a')],
-      }),
-    )
+    const executions = await executeSuites({
+      argumentsFor: () => ['-e', "process.kill(process.pid, 'SIGKILL')"],
+      command: process.execPath,
+      cwd: tmpdir(),
+      maxConcurrency: 1,
+      suites: [suite('a')],
+    })
     expect(executions).toEqual([{ status: 128, suiteId: 'a' }])
   })
 
   test('rejects with the spawn error for a missing command', async () => {
     await expect(
-      runPromise(
-        executeSuites({
-          argumentsFor: () => [],
-          command: 'tiacore-no-such-binary',
-          cwd: tmpdir(),
-          maxConcurrency: 1,
-          suites: [suite('a')],
-        }),
-      ),
+      executeSuites({
+        argumentsFor: () => [],
+        command: 'tiacore-no-such-binary',
+        cwd: tmpdir(),
+        maxConcurrency: 1,
+        suites: [suite('a')],
+      }),
     ).rejects.toThrow(/ENOENT/u)
   })
 
   test('passes the environment on top of the parent environment', async () => {
     const path = await directory()
     const log = join(path, 'log')
-    await runPromise(
-      executeSuites({
-        argumentsFor: () => [
-          '-e',
-          `require('node:fs').writeFileSync(${JSON.stringify(log)}, process.env.TIA_FAKE + ':' + (process.env.PATH ? 'path' : 'nopath'))`,
-        ],
-        command: process.execPath,
-        cwd: path,
-        environment: { TIA_FAKE: 'yes' },
-        maxConcurrency: 1,
-        suites: [suite('a')],
-      }),
-    )
+    await executeSuites({
+      argumentsFor: () => [
+        '-e',
+        `require('node:fs').writeFileSync(${JSON.stringify(log)}, process.env.TIA_FAKE + ':' + (process.env.PATH ? 'path' : 'nopath'))`,
+      ],
+      command: process.execPath,
+      cwd: path,
+      environment: { TIA_FAKE: 'yes' },
+      maxConcurrency: 1,
+      suites: [suite('a')],
+    })
     expect(await readFile(log, 'utf8')).toBe('yes:path')
   })
 })
@@ -209,15 +197,21 @@ describe('executeSuites cleanup', () => {
     const path = await directory()
     const pidFile = join(path, 'pid')
     const sleeper = `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000)`
-    await runPromise(
-      executeSuites({
-        argumentsFor: () => ['-e', sleeper],
-        command: process.execPath,
-        cwd: path,
-        maxConcurrency: 1,
-        suites: [suite('a')],
-      }).pipe(Effect.timeout('700 millis'), Effect.ignore),
-    )
+    const controller = new AbortController()
+    const running = executeSuites({
+      argumentsFor: () => ['-e', sleeper],
+      command: process.execPath,
+      cwd: path,
+      maxConcurrency: 1,
+      signal: controller.signal,
+      suites: [suite('a')],
+    })
+    const deadlineToStart = Date.now() + 10_000
+    while (!existsSync(pidFile) && Date.now() < deadlineToStart) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    controller.abort()
+    await expect(running).rejects.toMatchObject({ name: 'AbortError' })
     const pid = Number(await readFile(pidFile, 'utf8'))
     const alive = () => {
       try {

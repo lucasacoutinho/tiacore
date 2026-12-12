@@ -1,0 +1,25 @@
+[package]
+name = "tiacore-adapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Native test-runner adapters for tiacore"
+
+[dependencies]
+quick-xml = "0.39"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tiacore-core = { path = "../tiacore-core" }
+tiacore-engine = { path = "../tiacore-engine" }
+tiacore-wire = { path = "../tiacore-wire" }
+yaml-rust2 = { version = "0.11", default-features = false }
+
+[dev-dependencies]
+tiacore-assurance = { path = "../tiacore-assurance" }
+
+[lints]
+workspace = true

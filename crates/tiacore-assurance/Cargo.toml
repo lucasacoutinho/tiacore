@@ -1,0 +1,26 @@
+[package]
+name = "tiacore-assurance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Differential verification, adapter certification, and workspace execution for tiacore"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tiacore-artifacts = { path = "../tiacore-artifacts" }
+tiacore-core = { path = "../tiacore-core" }
+tiacore-engine = { path = "../tiacore-engine" }
+tiacore-scalar = { path = "../tiacore-scalar" }
+tiacore-wire = { path = "../tiacore-wire" }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[lints]
+workspace = true

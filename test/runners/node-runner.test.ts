@@ -12,7 +12,6 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { runPromise } from '../../src/host/runtime.ts'
 import { tia } from '../../src/entries/node.ts'
 import { nodeHelperPath } from '../../src/runners/node/assets.ts'
 import { nodeDiscoveryHooksSupported } from '../../src/runners/node/discovery.ts'
@@ -98,8 +97,10 @@ describe('node runner child processes', () => {
       'src/value.mjs': 'export const value = 1\n',
       'test/good.test.mjs': GOOD_TEST,
     })
-    const execution = await runPromise(
-      executeNode(context(root), [join(root, 'test/good.test.mjs')], undefined),
+    const execution = await executeNode(
+      context(root),
+      [join(root, 'test/good.test.mjs')],
+      undefined,
     )
     expect(execution.success).toBe(true)
     expect(execution.moduleFailures).toEqual([])
@@ -113,12 +114,10 @@ describe('node runner child processes', () => {
 
   test('a timed-out child becomes a synthetic failure of every requested file', async () => {
     const root = project({ 'test/hang.test.mjs': HANGING_TEST })
-    const execution = await runPromise(
-      executeNode(
-        context(root, { timeoutMs: 1_500 }),
-        [join(root, 'test/hang.test.mjs')],
-        undefined,
-      ),
+    const execution = await executeNode(
+      context(root, { timeoutMs: 1_500 }),
+      [join(root, 'test/hang.test.mjs')],
+      undefined,
     )
     expect(execution).toEqual({
       cases: [],
@@ -130,12 +129,10 @@ describe('node runner child processes', () => {
 
   test('a module that fails to load is a module failure, not a case', async () => {
     const root = project({ 'test/broken.test.mjs': BROKEN_TEST })
-    const execution = await runPromise(
-      executeNode(
-        context(root),
-        [join(root, 'test/broken.test.mjs')],
-        undefined,
-      ),
+    const execution = await executeNode(
+      context(root),
+      [join(root, 'test/broken.test.mjs')],
+      undefined,
     )
     expect(execution.cases).toEqual([])
     expect(execution.moduleFailures).toEqual(['test/broken.test.mjs'])
@@ -152,22 +149,19 @@ describe('node aggregate mode (Node without discovery hooks)', () => {
       'test/broken.test.mjs': BROKEN_TEST,
       'test/good.test.mjs': GOOD_TEST,
     })
-    const observed = await runPromise(
-      observeNodeFiles(context(root), [
-        join(root, 'test/broken.test.mjs'),
-        join(root, 'test/good.test.mjs'),
-      ]),
-    )
+    const observed = await observeNodeFiles(context(root), [
+      join(root, 'test/broken.test.mjs'),
+      join(root, 'test/good.test.mjs'),
+    ])
     expect(observed.complete).toBe(false)
   })
 
   test('a timeout makes the batch incomplete', async () => {
     vi.stubEnv('TIACORE_NODE_DISCOVERY_HOOKS', '0')
     const root = project({ 'test/hang.test.mjs': HANGING_TEST })
-    const observed = await runPromise(
-      observeNodeFiles(context(root, { timeoutMs: 1_500 }), [
-        join(root, 'test/hang.test.mjs'),
-      ]),
+    const observed = await observeNodeFiles(
+      context(root, { timeoutMs: 1_500 }),
+      [join(root, 'test/hang.test.mjs')],
     )
     expect(observed.complete).toBe(false)
     expect(observed.observations).toEqual([])
@@ -179,9 +173,9 @@ describe('node aggregate mode (Node without discovery hooks)', () => {
       'src/value.mjs': 'export const value = 1\n',
       'test/good.test.mjs': GOOD_TEST,
     })
-    const observed = await runPromise(
-      observeNodeFiles(context(root), [join(root, 'test/good.test.mjs')]),
-    )
+    const observed = await observeNodeFiles(context(root), [
+      join(root, 'test/good.test.mjs'),
+    ])
     expect(observed.complete).toBe(true)
     expect(observed.observations).toHaveLength(1)
     expect(observed.observations[0]?.files).toEqual(
@@ -240,10 +234,9 @@ await new Promise(() => {})
 test('never reached', () => {})
 `,
     })
-    const observed = await runPromise(
-      observeNodeFiles(context(root, { timeoutMs: 1_500 }), [
-        join(root, 'test/stuck.test.mjs'),
-      ]),
+    const observed = await observeNodeFiles(
+      context(root, { timeoutMs: 1_500 }),
+      [join(root, 'test/stuck.test.mjs')],
     )
     expect(observed.observations.map((item) => [item.id, item.state])).toEqual([
       ['module:test/stuck.test.mjs', 'failed'],

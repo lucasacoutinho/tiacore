@@ -1,11 +1,12 @@
+import { TEMPLATE } from '../engine/support/graphs.ts'
 import { describe, expect, test } from 'vitest'
 
-import { emptyGraph } from '../../src/engine/state/update.ts'
+import { emptyRuntimeGraph as emptyGraph } from '../../src/native/store.ts'
 import type {
   TiaCoverageHits,
   TiaRuntimeGraph,
 } from '../../src/core/runtime.ts'
-import { compareVerificationSnapshots } from '../../src/assurance/verify/compare.ts'
+import { compareSnapshots as compareVerificationSnapshots } from './support.ts'
 import type {
   TiaVerificationPhase,
   TiaVerificationSnapshot,
@@ -50,6 +51,13 @@ function snapshot(
   phase: TiaVerificationPhase,
   value: TiaRuntimeGraph,
 ): TiaVerificationSnapshot {
+  for (const record of [
+    ...Object.values(value.testCoverage),
+    ...Object.values(value.collectionCoverage),
+  ]) {
+    for (const { map } of Object.values(record))
+      value.coverageMaps[map] ??= TEMPLATE
+  }
   return {
     executedTestIds: phase === 'full' ? ['case'] : [],
     generatedAt: '2026-07-31T00:00:00.000Z',

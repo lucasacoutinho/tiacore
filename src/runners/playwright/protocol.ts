@@ -1,4 +1,4 @@
-import type { TiaObservation } from '../../engine/core.ts'
+import type { TiaObservation } from '../../core/core-options.ts'
 
 export const PLAYWRIGHT_DEPENDENCIES_ATTACHMENT = 'tiacore.dependencies.json'
 export const PLAYWRIGHT_SESSION_ENV = 'TIA_PLAYWRIGHT_SESSION'

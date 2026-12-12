@@ -7,7 +7,7 @@ import {
   resolveCacheDir,
   slash,
   trackedFile,
-} from '../../src/engine/host-path.ts'
+} from '../../src/native/paths.ts'
 import { legacy } from '../support/legacy.ts'
 
 // Host path handling, compared with 1.x. The Istanbul path cases are in

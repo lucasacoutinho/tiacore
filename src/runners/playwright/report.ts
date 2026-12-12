@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 
-import { byCodeUnit } from '../../core/canonical.ts'
+import { byCodeUnit } from '../../native/core.ts'
 import type { PlaywrightObservation, PlaywrightRunReport } from './protocol.ts'
 
 const STATUSES = new Set(['failed', 'interrupted', 'passed', 'timedout'])

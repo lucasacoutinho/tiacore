@@ -2,12 +2,12 @@ export {
   createFilesystemArtifactSink,
   tia,
   TiaArtifactPublisher,
-} from '../engine/artifacts/publisher.ts'
+} from '../native/publisher.ts'
 export {
   createArtifactAttestation,
   parseArtifactAttestation,
   verifyArtifactAttestation,
-} from '../engine/artifacts/trust.ts'
+} from '../native/artifacts.ts'
 export {
   TIA_ARTIFACT_ATTESTATION_VERSION,
   TIA_ARTIFACT_MANIFEST_VERSION,
@@ -28,4 +28,4 @@ export type {
   TiaArtifactTrustPolicy,
   TiaFilesystemArtifactSinkOptions,
 } from '../core/artifacts.ts'
-export type { TiaArtifactTrustResult } from '../engine/artifacts/trust.ts'
+export type { TiaArtifactTrustResult } from '../native/artifacts.ts'

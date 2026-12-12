@@ -4,18 +4,20 @@ import { strToU8, zipSync } from 'fflate'
 import { describe, expect, test } from 'vitest'
 
 import {
-  MAX_ARCHIVE_ENTRIES,
-  MAX_ARTIFACT_ARCHIVE_BYTES,
-  MAX_ARTIFACT_GRAPH_BYTES,
-  MAX_NESTED_ARCHIVES,
   readArchiveAttestation,
   readArtifactArchive,
-} from '../../src/engine/artifacts/archive.ts'
+} from '../../src/native/artifacts.ts'
+import {
+  MAX_ARTIFACT_ARCHIVE_BYTES,
+  MAX_ARTIFACT_GRAPH_BYTES,
+} from '../../src/core/artifacts.ts'
 import { graph, sha256 } from './support.ts'
 
 // The exact-name allowlist, the size limits and the nesting rule.
 
 const json = (value: unknown) => strToU8(JSON.stringify(value))
+const MAX_ARCHIVE_ENTRIES = 10_000
+const MAX_NESTED_ARCHIVES = 8
 const NESTED = 'tiacore-0123456789abcdef01234567.zip'
 
 describe('reading an archive', () => {
@@ -310,9 +312,7 @@ function sharedEntry(records: number): Uint8Array {
 describe('declared entry sizes', () => {
   test('a stored entry that declares no size is still held to the entry limit', () => {
     const attestation = strToU8(
-      `${JSON.stringify(wellFormedAttestation('forged'))}${' '.repeat(
-        MAX_ARTIFACT_GRAPH_BYTES,
-      )}`,
+      `${JSON.stringify(wellFormedAttestation('forged'))}${' '.repeat(MAX_ARTIFACT_GRAPH_BYTES)}`,
     )
     const forged = rewriteCentralDirectory(
       zipSync({

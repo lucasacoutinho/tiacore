@@ -1,42 +1,43 @@
 # Contributing
 
-Thanks for helping improve tiacore. Changes should preserve its core safety
-rule: when dependency information is uncertain, expand the test run rather than
-skip possibly affected tests.
+## Set up the checkout
 
-## Development setup
-
-Use Node 24 or Node 26 for the complete local suite. Publish runs on Node 26.
-Install Bun 1.4 and Chromium (`npx playwright install chromium`) to run the Bun
-and Playwright suites; they skip without them. The differential tests compare
-against the published 1.2.1, installed as the `tiacore-v1` development
-dependency.
+Use Node.js 24 or 26 and a stable Rust toolchain with Clippy and rustfmt.
+Install Bun 1.4.4 and Chromium to run the Bun and Playwright suites. Both suites
+skip when their runtime is absent.
 
 ```sh
 npm ci
+npx playwright install chromium
 npm run gate
 ```
 
-`npm run gate` verifies Oxfmt, runs Oxlint, type-checks with TypeScript 7 and
-the Effect language service, runs the test suite and checks the architecture
-rules. Use `npm run fmt` and `npm run lint:fix` before committing.
+`gate` runs Oxfmt, Oxlint, the TypeScript check, Vitest, and Archer. The test
+build compiles the native addon for the host. Archer checks imports in `src/`
+against [`archer.config.ts`](archer.config.ts). The
+[architecture overview](docs/architecture/overview.md) describes each layer.
 
-Useful focused commands:
+## Run focused checks
 
-```sh
-npm run typecheck
-npm run check:architecture
-npm run check:package
-npm run check:perf     # performance regression tests, one file at a time
-npm run bench          # performance numbers, no pass or fail (see Benchmarks)
-npm run check:proofs   # needs a Lean toolchain (elan)
-npm run check:python
-npm run check:go
-```
+| Command                             | What it checks                                                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `npm run check:architecture`        | Archer import boundaries and source rules.                                                                   |
+| `npm run check:package`             | Package build, Publint, and Are The Types Wrong.                                                             |
+| `npm run check:platform-packages`   | Offline installation of the root npm package and the host platform package.                                  |
+| `npm run check:standalone-archives` | Host archive checksum, extracted CLI, and installer on Linux and macOS.                                      |
+| `npm run check:rust`                | Rust formatting, Clippy, and workspace tests excluding `tiacore-ephyra`.                                     |
+| `npm run check:go`                  | Go SDK tests against the native CLI with `go test -race`, followed by `go vet`.                              |
+| `npm run check:python`              | Python SDK tests with the native CLI. Install pytest to include plugin integration tests.                    |
+| `npm run check:anneal`              | Anneal checks the scalar crate against Lean 4 specs. CI requires an untainted Receipt v3 from `linux_bwrap`. |
+| `npm run check:verus`               | Verus checks `tiacore-core`.                                                                                 |
+| `npm run check:proofs`              | Lean proofs, selection vectors, and Rust differential fuzzing.                                               |
+| `npm run test:ephyra`               | Ephyra generator checks and coverage-guided properties.                                                      |
+| `npm run test:tear`                 | Tear simulation suites for the Rust host and TypeScript runners.                                             |
+| `npm run check:perf`                | Performance regression tests.                                                                                |
 
-Internals follow `docs/architecture/effect-conventions.md`. Public entry points
-stay plain TypeScript with Promise APIs: no Effect type reaches a public
-declaration file.
+Use the tool versions and setup in [the CI workflow](.github/workflows/ci.yml)
+for Anneal, Verus, Ephyra, and Tear. Install the Lean toolchain pinned in
+[`proofs/lean-toolchain`](proofs/lean-toolchain) for `check:proofs`.
 
 ## Benchmarks
 
@@ -54,44 +55,34 @@ npm run bench -- --save .bench/before.json      # keep the raw samples
 npm run bench -- --compare .bench/before.json   # print the change against a saved run
 ```
 
-Skip the build with `node --expose-gc test/perf/bench.ts ...` when `dist/` is
-current. Save runs under `.bench/`, which Git ignores; never commit them. A
-hill-climb is `--save` on the old tree, then `--compare` on the new one.
+If `dist/` is current, run `node --expose-gc test/perf/bench.ts` to skip the
+build. Save raw samples under `.bench/`. To compare revisions, run `--save` on
+the first checkout and `--compare` on the second.
 
-**Workloads.** A full run takes about four minutes. The times below are for the
-default 7 rounds plus one discarded warm-up round, on a 24-core machine; they
-scale with the rounds.
+The workload list comes from
+[`test/perf/bench/index.ts`](test/perf/bench/index.ts). Run
+`npm run bench -- --list` to print the current names and descriptions.
 
-| Workload   | Measures                                                                                                    | Time  |
-| ---------- | ----------------------------------------------------------------------------------------------------------- | ----- |
-| `cold`     | `TiaCore` prepare and commit with no stored graph, in a repository of 40 and of 400 test files              | 9 s   |
-| `warm`     | prepare with a stored graph and one changed file: a second prepare in one process, a first in a new process | 13 s  |
-| `vitest`   | `vitest run` of 50 files x 5 tests: no plugin, recording, and replaying one changed module                  | 57 s  |
-| `effect`   | the same with `@effect/vitest` tests that fork fibers, plus the cost of the fiber tracking on 10,000 fibers | 104 s |
-| `protocol` | `createImpactPlan` and graph decoding on 25,000 suites, in-process                                          | 10 s  |
-| `store`    | graph store first commit, read, one-test update and small commit on 5,000 tests with coverage, in-process   | 19 s  |
-| `restore`  | prepare with a stored graph of 5,000 tests, with and without an artifact source configured, in-process      | 9 s   |
-| `cli`      | `tiacore --version` and `plan` on a small catalog and on 25,000 suites, in new processes                    | 34 s  |
+| Workload   | Measures                                                                              |
+| ---------- | ------------------------------------------------------------------------------------- |
+| `cold`     | Prepare and commit without a stored graph in repositories with 40 and 400 test files. |
+| `warm`     | Prepare with a stored graph and one changed file in the same and in a new process.    |
+| `vitest`   | Plain, record, and one-change replay runs of a generated Vitest project.              |
+| `async`    | The same Vitest runs with 16 concurrent Promise chains per test.                      |
+| `protocol` | Graph decoding and `createImpactPlan` on 25,000 suites.                               |
+| `store`    | First commit, read, one-test update, and small commit on a graph with coverage.       |
+| `restore`  | Prepare with a stored graph, with and without an artifact source.                     |
+| `cli`      | `tiacore --version` and `plan` on a small catalog and on 25,000 suites.               |
 
-Everything except `protocol`, `store` and `restore` runs in fresh processes,
-because start-up is what a user waits for. Where 1.x has the same operation,
-both versions run in every round and the one that goes first alternates, so a
-load spike hits both.
+The benchmark runs comparable operations with the published `1.2.1` package
+installed as `tiacore-v1`. Metrics ending in `.v1` describe that package. A
+`.ratio` divides the current cost by the 1.x cost within each round. A ratio
+below 1 means the current run took less time or used fewer resources.
 
-**Reading the output.** Each metric prints its median, minimum and MAD (median
-absolute deviation) over the rounds. Metrics ending in `.v1` are 1.x, and
-`.ratio` is 2.0 divided by 1.x within the same round: below 1 means 2.0 is
-faster. Every metric is a cost, so lower is better.
-
-**Noise.** `--compare` flags a metric as a WIN or a LOSS only when its median
-moved by more than twice the combined noise of the two runs:
-`|median now - median saved| > 2 x (MAD now + MAD saved)`. A smaller change
-cannot be told from run-to-run variation and is not flagged. The rule has no
-floor, so a metric with no spread at all (a process count) flags any change. Two
-runs of the same tree usually differ by 2% to 5% in a median, and by up to about
-15% for ratios of tiny start-up times and for the Vitest timings. Run on an
-otherwise idle machine, compare runs from the same machine and Node version,
-raise `--rounds` for a small effect, and repeat a surprising result.
+Each metric reports the median, minimum, and median absolute deviation (MAD).
+`--compare` reports a win or loss when the median moves by more than twice the
+sum of the two MADs. Compare on the same machine with the same Node.js version.
+Increase `--rounds` when comparing a small difference.
 
 ## Change expectations
 
@@ -110,15 +101,23 @@ raise `--rounds` for a small effect, and repeat a surprising result.
 ## Pull requests
 
 Keep changes scoped and explain the failure mode being addressed. Before
-requesting review, run `npm run gate` and `npm run check:package`. Changes to
-runtime/version claims must also update the checked-in compatibility matrix.
+requesting review, run `npm run gate` and `npm run check:package`. For changes
+to runtime support, update the compatibility claims and the corresponding
+checks.
 
-Publishing, tagging, and dispatching a release remain maintainer-authorized
-actions and are never part of an ordinary contribution.
+## Prepare a release candidate
 
-A version tag starts the npm publish workflow. After npm confirms the package
-version and source commit, the workflow publishes the matching GitHub Release
-and marks npm's `latest` version as Latest on GitHub. A manual publication from
-a branch also creates the version tag at the published commit if needed. To
-restore release notes for an existing publication, run the **Sync GitHub
-release** workflow from `main` with its tag or commit as the `revision`.
+1. Match the version in `package.json`, all five `npm/*/package.json` files,
+   `Cargo.toml`, `src/core/version.ts`, and
+   `test/package/stable-release.test.ts`.
+2. Set the PEP 440 version in `sdks/python/pyproject.toml`. For example,
+   `3.0.0-rc.2` becomes `3.0.0rc2`.
+3. Refresh `package-lock.json` with
+   `npm install --package-lock-only --ignore-scripts`. Refresh `Cargo.lock` with
+   `cargo check --workspace --exclude tiacore-ephyra`.
+4. Run `npm run check:go` and `npm run check:python` to test both SDKs.
+5. Run `npm run check:package` to build the CLI. Set
+   `TIACORE_SKIP_NATIVE_BUILD=1` for `npm run check:platform-packages` and
+   `npm run check:standalone-archives` to reuse that build.
+6. Follow the [release process](docs/releasing.md) to check the five standalone
+   CLI archives, the Python wheel and source distribution, and `SHA256SUMS.txt`.

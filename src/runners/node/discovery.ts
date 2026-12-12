@@ -1,7 +1,7 @@
 import { relative } from 'node:path'
 
-import { isRecord } from '../../core/record.ts'
-import { isInside, slash } from '../../engine/host-path.ts'
+import { isRecord } from '../shared/record.ts'
+import { isInside, slash } from '../../native/paths.ts'
 import { canonicalNodePath } from './paths.ts'
 
 export interface NodeCase {

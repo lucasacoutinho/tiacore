@@ -7,11 +7,11 @@ import {
 import {
   parseArtifactGraph,
   portableGraphBytes,
-} from '../../src/engine/artifacts/portable-graph.ts'
+} from '../../src/native/artifacts.ts'
 import {
   coverageMapId,
   coverageTemplate,
-} from '../../src/engine/state/coverage.ts'
+} from '../../src/runners/shared/coverage-templates.ts'
 import { baseGraph } from '../engine/support/graphs.ts'
 
 // Portable artifacts use schema 3 and restore into the current runtime schema.

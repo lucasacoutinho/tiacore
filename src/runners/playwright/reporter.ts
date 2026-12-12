@@ -10,7 +10,7 @@ import type {
   TestResult,
 } from '@playwright/test/reporter'
 
-import { projectFile } from '../../engine/host-path.ts'
+import { projectFile } from '../../native/paths.ts'
 import {
   PLAYWRIGHT_DEPENDENCIES_ATTACHMENT,
   PLAYWRIGHT_ROOT_ENV,

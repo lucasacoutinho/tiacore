@@ -1,15 +1,17 @@
+import { readFile, writeFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import * as Effect from 'effect/Effect'
-import * as FileSystem from 'effect/FileSystem'
-
-import { isRecord } from '../../core/record.ts'
-import { moduleFailureId, type CachedTestResult } from '../../core/runtime.ts'
-import type { TiaObservation } from '../../engine/core.ts'
-import { slash } from '../../engine/host-path.ts'
-import { runProcess } from '../../engine/process.ts'
-import type { HostServices } from '../../host/runtime.ts'
+import { isRecord } from '../shared/record.ts'
+import { type CachedTestResult } from '../../core/runtime.ts'
+import { moduleFailureId } from '../shared/module-failure.ts'
+import type { TiaObservation } from '../../core/core-options.ts'
+import { slash } from '../../native/paths.ts'
+import {
+  mapConcurrent,
+  runProcess,
+  temporaryDirectory,
+} from '../shared/process.ts'
 import {
   childEnvironment,
   groupBy,
@@ -99,133 +101,138 @@ function failedExecution(
  * failure to produce a valid result (spawn error, crash, the timeout) is a
  * synthetic execution that fails every requested file.
  */
-export const executeNode = (
+export async function executeNode(
   context: NodeContext,
   files: readonly string[],
   pattern: RegExp | undefined,
-): Effect.Effect<NodeExecution, never, HostServices> =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const temporary = yield* fs.makeTempDirectoryScoped({
-        prefix: 'tiacore-node-execution-',
-      })
-      const coverageDirectory = join(temporary, 'v8-coverage')
-      const request = join(temporary, 'request.json')
-      const output = join(temporary, 'result.json')
-      yield* fs.writeFileString(
-        request,
-        JSON.stringify({
-          coverage: true,
-          coverageDirectory,
-          files,
-          ...(pattern === undefined
-            ? {}
-            : { pattern: { flags: pattern.flags, source: pattern.source } }),
-          root: context.root,
-        }),
-      )
-      yield* runProcess({
-        args: [context.helpers.execution, request, output],
-        command: process.execPath,
-        cwd: context.root,
-        env: childEnvironment({
-          NODE_V8_COVERAGE: coverageDirectory,
-          ...(context.log ? { TIACORE_NODE_DEBUG: '1' } : {}),
-        }),
-        stdio: context.log ? 'forward' : 'discard',
-        timeoutMs: context.timeoutMs ?? EXECUTION_TIMEOUT_MS,
-      })
-      const execution = parseNodeExecution(yield* fs.readFileString(output))
-      return execution ?? failedExecution(context, files)
-    }),
-  ).pipe(Effect.orElseSucceed(() => failedExecution(context, files)))
+): Promise<NodeExecution> {
+  try {
+    return await temporaryDirectory(
+      'tiacore-node-execution-',
+      async (temporary) => {
+        const coverageDirectory = join(temporary, 'v8-coverage')
+        const request = join(temporary, 'request.json')
+        const output = join(temporary, 'result.json')
+        await writeFile(
+          request,
+          JSON.stringify({
+            coverage: true,
+            coverageDirectory,
+            files,
+            ...(pattern === undefined
+              ? {}
+              : { pattern: { flags: pattern.flags, source: pattern.source } }),
+            root: context.root,
+          }),
+        )
+        await runProcess({
+          args: [context.helpers.execution, request, output],
+          command: process.execPath,
+          cwd: context.root,
+          env: childEnvironment({
+            NODE_V8_COVERAGE: coverageDirectory,
+            ...(context.log ? { TIACORE_NODE_DEBUG: '1' } : {}),
+          }),
+          stdio: context.log ? 'forward' : 'discard',
+          timeoutMs: context.timeoutMs ?? EXECUTION_TIMEOUT_MS,
+        })
+        const execution = parseNodeExecution(await readFile(output, 'utf8'))
+        return execution ?? failedExecution(context, files)
+      },
+    )
+  } catch {
+    return failedExecution(context, files)
+  }
+}
 
 /** The relative file when its discovery child failed, null when it is clean. */
-const discoverFile = Effect.fnUntraced(function* (
+async function discoverFile(
   context: NodeContext,
   file: string,
   output: string,
 ) {
   // Loading a test file can hang (a top-level await, a handle that only an
   // `after` hook closes); past the execution limit it is a module failure.
-  const outcome = yield* runProcess({
-    args: ['--import', pathToFileURL(context.helpers.register).href, file],
-    command: process.execPath,
-    cwd: context.root,
-    env: childEnvironment({ TIACORE_NODE_DISCOVERY_FILE: output }),
-    stdio: context.log ? 'forward' : 'discard',
-    timeoutMs: context.timeoutMs ?? EXECUTION_TIMEOUT_MS,
-  }).pipe(Effect.orElseSucceed(() => ({ code: null })))
-  return outcome.code === 0 ? null : slash(relative(context.root, file))
-})
+  try {
+    const outcome = await runProcess({
+      args: ['--import', pathToFileURL(context.helpers.register).href, file],
+      command: process.execPath,
+      cwd: context.root,
+      env: childEnvironment({ TIACORE_NODE_DISCOVERY_FILE: output }),
+      stdio: context.log ? 'forward' : 'discard',
+      timeoutMs: context.timeoutMs ?? EXECUTION_TIMEOUT_MS,
+    })
+    if (outcome.code === 0) return null
+  } catch (error) {
+    if (context.log) console.error(error)
+  }
+  return slash(relative(context.root, file))
+}
 
 /**
  * Precise discovery: one child per file loads it with `node:test` replaced by
  * a recording shim. Null when it found nothing at all (no cases, no failures),
  * which sends the caller to running each file whole.
  */
-const discoverWithHooks = (
+async function discoverWithHooks(
   context: NodeContext,
   files: readonly string[],
-): Effect.Effect<NodeExecution | null, never, HostServices> =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const temporary = yield* fs.makeTempDirectoryScoped({
-        prefix: 'tiacore-node-discovery-',
-      })
-      // One record file per child: a child killed mid-write cannot leave a
-      // partial line that swallows another file's record.
-      const discovered = yield* Effect.forEach(
-        files,
-        (file, index) =>
-          Effect.gen(function* () {
+): Promise<NodeExecution | null> {
+  try {
+    return await temporaryDirectory(
+      'tiacore-node-discovery-',
+      async (temporary) => {
+        const discovered = await mapConcurrent(
+          files,
+          context.concurrency,
+          async (file, index) => {
             const output = join(temporary, `${index}.jsonl`)
-            yield* fs.writeFileString(output, '')
-            const failure = yield* discoverFile(context, file, output)
-            return { failure, records: yield* fs.readFileString(output) }
-          }),
-        { concurrency: context.concurrency },
-      )
-      const moduleFailures = discovered.flatMap(({ failure }) =>
-        failure === null ? [] : [failure],
-      )
-      const cases = discovered.flatMap(({ records }) =>
-        parseNodeDiscoveryRecords(context.root, records),
-      )
-      if (cases.length === 0 && moduleFailures.length === 0) return null
-      return {
-        cases,
-        coverageFiles: [],
-        moduleFailures,
-        success: moduleFailures.length === 0,
-      } satisfies NodeExecution
-    }),
-  ).pipe(
-    Effect.orElseSucceed((): NodeExecution => ({
-      ...failedExecution(context, files),
-    })),
-  )
+            await writeFile(output, '')
+            const failure = await discoverFile(context, file, output)
+            return { failure, records: await readFile(output, 'utf8') }
+          },
+        )
+        const moduleFailures = discovered.flatMap(({ failure }) =>
+          failure === null ? [] : [failure],
+        )
+        const cases = discovered.flatMap(({ records }) =>
+          parseNodeDiscoveryRecords(context.root, records),
+        )
+        if (cases.length === 0 && moduleFailures.length === 0) return null
+        return {
+          cases,
+          coverageFiles: [],
+          moduleFailures,
+          success: moduleFailures.length === 0,
+        }
+      },
+    )
+  } catch {
+    return failedExecution(context, files)
+  }
+}
 
 /**
  * Runs each file whole in its own child and charges every case with what its
  * file's run touched. One child per file keeps a case's evidence independent
  * of which other files ran, so selective and full runs record the same.
  */
-const observeFilesWhole = (context: NodeContext, files: readonly string[]) =>
-  Effect.forEach(files, (file) => executeNode(context, [file], undefined), {
-    concurrency: context.concurrency,
-  }).pipe(
-    Effect.map((runs): FileObservations => ({
-      complete: runs.every((run) => run.moduleFailures.length === 0),
-      observations: runs.flatMap((run) =>
-        run.cases.map((testCase) =>
-          observationOf(testCase, [testCase.file, ...run.coverageFiles]),
-        ),
-      ),
-    })),
+async function observeFilesWhole(
+  context: NodeContext,
+  files: readonly string[],
+): Promise<FileObservations> {
+  const runs = await mapConcurrent(files, context.concurrency, (file) =>
+    executeNode(context, [file], undefined),
   )
+  return {
+    complete: runs.every((run) => run.moduleFailures.length === 0),
+    observations: runs.flatMap((run) =>
+      run.cases.map((testCase) =>
+        observationOf(testCase, [testCase.file, ...run.coverageFiles]),
+      ),
+    ),
+  }
+}
 
 function matchesCandidate(candidate: NodeCase, item: NodeCase): boolean {
   return (
@@ -247,14 +254,11 @@ function vouched(execution: NodeExecution, testCase: NodeCase): NodeCase {
     : testCase
 }
 
-const observeCandidate = Effect.fnUntraced(function* (
-  context: NodeContext,
-  candidate: NodeCase,
-) {
+async function observeCandidate(context: NodeContext, candidate: NodeCase) {
   if (candidate.state === 'skipped') {
     return observationOf(candidate, [candidate.file])
   }
-  const execution = yield* executeNode(
+  const execution = await executeNode(
     context,
     [resolve(context.root, candidate.file)],
     new RegExp(`^${escapeRegExp(candidate.fullName)}$`, 'u'),
@@ -279,7 +283,7 @@ const observeCandidate = Effect.fnUntraced(function* (
           line: candidate.line,
         })
   return observationOf(result, [candidate.file, ...execution.coverageFiles])
-})
+}
 
 /**
  * Observes test files. With discovery hooks each discovered case runs alone in
@@ -288,7 +292,7 @@ const observeCandidate = Effect.fnUntraced(function* (
  * that file's run touched. That path cannot vouch for the run when any file
  * failed to load, crashed or timed out: it reports `complete: false`.
  */
-export const observeNodeFiles = Effect.fnUntraced(function* (
+export async function observeNodeFiles(
   context: NodeContext,
   files: readonly string[],
 ) {
@@ -296,22 +300,21 @@ export const observeNodeFiles = Effect.fnUntraced(function* (
     return { complete: true, observations: [] } satisfies FileObservations
   }
   const discovery = nodeDiscoveryHooksSupported()
-    ? yield* discoverWithHooks(context, files)
+    ? await discoverWithHooks(context, files)
     : null
-  if (discovery === null) return yield* observeFilesWhole(context, files)
+  if (discovery === null) return await observeFilesWhole(context, files)
 
   const groups = groupBy(discovery.cases, (candidate) => candidate.file)
-  const perFile = yield* Effect.forEach(
+  const perFile = await mapConcurrent(
     [...groups.values()],
-    (candidates) =>
-      Effect.gen(function* () {
-        const observations: TiaObservation[] = []
-        for (const candidate of candidates) {
-          observations.push(yield* observeCandidate(context, candidate))
-        }
-        return observations
-      }),
-    { concurrency: context.concurrency },
+    context.concurrency,
+    async (candidates) => {
+      const observations: TiaObservation[] = []
+      for (const candidate of candidates) {
+        observations.push(await observeCandidate(context, candidate))
+      }
+      return observations
+    },
   )
   const observations = perFile.flat()
   const observedFiles = new Set(observations.map((item) => item.file))
@@ -321,18 +324,18 @@ export const observeNodeFiles = Effect.fnUntraced(function* (
     }
   }
   return { complete: true, observations } satisfies FileObservations
-})
+}
 
 /**
  * Re-runs one cached case. Null when its file ran cleanly without it: the file
  * no longer has that case.
  */
-const observeCachedCase = Effect.fnUntraced(function* (
+async function observeCachedCase(
   context: NodeContext,
   cached: CachedTestResult,
 ) {
   const moduleFailure = cached.id === moduleFailureId(cached.file)
-  const execution = yield* executeNode(
+  const execution = await executeNode(
     context,
     [resolve(context.root, cached.file)],
     moduleFailure
@@ -373,20 +376,22 @@ const observeCachedCase = Effect.fnUntraced(function* (
     return null
   }
   return execution.moduleFailures.map(moduleFailureObservation)
-})
+}
 
 /**
  * Observes a test file as a whole-file fallback does, and declares it fully
  * executed: every case it has now is observed, so its cached cases that it no
  * longer has are dropped.
  */
-const observeWholeFile = (context: NodeContext, file: string) =>
-  observeNodeFiles(context, [resolve(context.root, file)]).pipe(
-    Effect.map((observed): FileObservations => ({
-      ...observed,
-      fullyExecuted: [file],
-    })),
-  )
+async function observeWholeFile(
+  context: NodeContext,
+  file: string,
+): Promise<FileObservations> {
+  return {
+    ...(await observeNodeFiles(context, [resolve(context.root, file)])),
+    fullyExecuted: [file],
+  }
+}
 
 /**
  * Re-runs affected cached cases, grouped by file: files in parallel, cases in
@@ -395,13 +400,13 @@ const observeWholeFile = (context: NodeContext, file: string) =>
  * discovery hooks a fresh run cannot run cases alone, so this runs each
  * affected file whole too: both paths then record the same evidence.
  */
-export const observeNodeCachedCases = Effect.fnUntraced(function* (
+export async function observeNodeCachedCases(
   context: NodeContext,
   cached: readonly CachedTestResult[],
 ) {
   if (!nodeDiscoveryHooksSupported()) {
     const files = [...new Set(cached.map((result) => result.file))]
-    const { complete, observations } = yield* observeFilesWhole(
+    const { complete, observations } = await observeFilesWhole(
       context,
       files.map((file) => resolve(context.root, file)),
     )
@@ -418,19 +423,18 @@ export const observeNodeCachedCases = Effect.fnUntraced(function* (
     } satisfies FileObservations
   }
   const groups = groupBy(cached, (result) => result.file)
-  const perFile = yield* Effect.forEach(
+  const perFile = await mapConcurrent(
     [...groups],
-    ([file, results]) =>
-      Effect.gen(function* () {
-        const observations: TiaObservation[] = []
-        for (const result of results) {
-          const observed = yield* observeCachedCase(context, result)
-          if (observed === null) return yield* observeWholeFile(context, file)
-          observations.push(...observed)
-        }
-        return { complete: true, observations } satisfies FileObservations
-      }),
-    { concurrency: context.concurrency },
+    context.concurrency,
+    async ([file, results]) => {
+      const observations: TiaObservation[] = []
+      for (const result of results) {
+        const observed = await observeCachedCase(context, result)
+        if (observed === null) return await observeWholeFile(context, file)
+        observations.push(...observed)
+      }
+      return { complete: true, observations } satisfies FileObservations
+    },
   )
   return {
     complete: perFile.every((batch) => batch.complete),
@@ -439,4 +443,4 @@ export const observeNodeCachedCases = Effect.fnUntraced(function* (
       perFile.flatMap((batch) => batch.observations),
     ),
   } satisfies FileObservations
-})
+}

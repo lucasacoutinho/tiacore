@@ -3,7 +3,7 @@ import { join } from 'node:path'
 
 import { describe, expect, test } from 'vitest'
 
-import { createImpactPlan } from '../../src/engine/plan/protocol.ts'
+import { createImpactPlan } from '../../src/native/protocol.ts'
 import type {
   TiaExecutionPolicy,
   TiaImpactGraph,
@@ -13,7 +13,7 @@ import type {
 import {
   parseArtifactEnvelope,
   parseImpactGraph,
-} from '../../src/wire/decode.ts'
+} from '../../src/native/protocol.ts'
 
 function fixture<T>(name: string): T {
   return JSON.parse(

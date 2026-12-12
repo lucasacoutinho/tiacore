@@ -1,5 +1,6 @@
 /// <reference types="vitest/config" />
 
+import { realpath } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import {
   existsSync,
@@ -13,33 +14,23 @@ import {
 import { dirname, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import * as Effect from 'effect/Effect'
-import * as FileSystem from 'effect/FileSystem'
-import { ChildProcessSpawner } from 'effect/process'
-import { createInstrumenter } from 'istanbul-lib-instrument'
 import type { Plugin } from 'vite'
 import type { TestProject, Vitest } from 'vitest/node'
 
 import { VERSION } from '../../core/version.ts'
-import { runPromise } from '../../host/runtime.ts'
-import { projectFingerprint } from '../../engine/baseline/fingerprint.ts'
-import { makeGit } from '../../engine/baseline/git.ts'
-import { globMatcher } from '../../engine/glob.ts'
+import { DEFAULT_EXCLUDE } from '../../core/defaults.ts'
+import { RunTelemetry } from '../../native/observe.ts'
+import { CoreRun } from '../../native/core.ts'
+import { frameworkFingerprint } from '../../native/framework.ts'
+import { globMatcher, repositoryTop } from '../../native/engine.ts'
+import { sourceInstrumenter } from '../shared/coverage-report.ts'
 import {
   isInside,
   projectRelative,
   resolveCacheDir,
   slash,
   trackedFile,
-} from '../../engine/host-path.ts'
-import { EngineLive } from '../../engine/layers.ts'
-import { artifactRestore } from '../../engine/artifacts/restore-step.ts'
-import { beginRun, snapshotProject } from '../../engine/lifecycle.ts'
-import {
-  partitionCacheDir,
-  partitionGroup,
-} from '../../engine/state/partitions.ts'
-import { verificationTarget } from '../../engine/verification-snapshot.ts'
+} from '../../native/paths.ts'
 import {
   bypassNotice,
   coverageRuntime,
@@ -53,7 +44,7 @@ import {
 import { TIA_SELECTION_KEY, type TiaTestSelection } from './protocol.ts'
 import { TiaReporter } from './reporter.ts'
 import { initialRuntime, type TiaRuntime } from './state.ts'
-import { errorMessage } from '../../wire/errors.ts'
+import { errorMessage } from '../../native/errors.ts'
 
 /** What the projects of one Vitest instance share. */
 interface SharedPluginState {
@@ -245,20 +236,17 @@ export function instrumentationName(
  * symlink, when that spelling leads back to the top; otherwise the root itself
  * bounds the tracked files.
  */
-const repositoryRootOf = Effect.fnUntraced(function* (
-  root: string,
-  top: string | null,
-) {
+async function repositoryRootOf(root: string, top: string | null) {
   if (top === null) return root
   if (isInside(top, root)) return top
-  const fs = yield* FileSystem.FileSystem
-  const realPath = (path: string) =>
-    fs.realPath(path).pipe(Effect.orElseSucceed(() => path))
-  const realRoot = yield* realPath(root)
+  const realRoot = await realpath(root).catch(() => root)
   if (!isInside(top, realRoot)) return root
   const spelled = resolve(root, relative(realRoot, top))
-  return projectRelative(top, yield* realPath(spelled)) === '' ? spelled : root
-})
+  return projectRelative(top, await realpath(spelled).catch(() => spelled)) ===
+    ''
+    ? spelled
+    : root
+}
 
 /**
  * Plans the instance's run once: reads the stored graph, decides what runs and
@@ -310,58 +298,53 @@ async function planInstance(
   ]
 
   const shard = vitest.config.shard
-  current.run = await runPromise(
-    Effect.gen(function* () {
-      const top = yield* makeGit(
-        yield* ChildProcessSpawner.ChildProcessSpawner,
-      ).repositoryTop(current.root)
-      current.repositoryRoot = yield* repositoryRootOf(current.root, top)
-      current.verification = yield* verificationTarget(process.env)
-      const fingerprint = yield* projectFingerprint(
-        current.root,
-        current.options,
-        current.structuralFiles,
-      )
-      const snapshot = yield* snapshotProject(
-        current.root,
-        ignoredPrefixes,
-        fingerprint,
-      )
-      current.partition =
-        shard === undefined
-          ? null
-          : {
-              group: partitionGroup(
-                snapshot.baseline,
-                fingerprint,
-                shard.count,
-                current.options.shardGroup,
-              ),
-              index: shard.index,
-              total: shard.count,
-            }
-      const writeCacheDir =
-        current.partition === null
-          ? current.options.cacheDir
-          : partitionCacheDir(current.options.cacheDir, current.partition)
-      const restore = yield* artifactRestore(
-        current.options.artifacts,
-        current.options.log,
-        current.options.artifactTrust,
-      )
-      return yield* beginRun({
-        cacheDir: current.options.cacheDir,
-        ...(restore === undefined ? {} : { restore }),
-        coverageRequested: current.coverage.enabled,
-        ignoredPrefixes,
-        options: current.options,
-        partitioned: current.partition !== null,
-        root: current.root,
-        snapshot,
-        writeCacheDir,
-      })
-    }).pipe(Effect.provide(EngineLive)),
+  current.repositoryRoot = await repositoryRootOf(
+    current.root,
+    repositoryTop(current.root),
   )
+  current.run = new CoreRun({
+    artifacts: normalized.artifacts,
+    artifactTrust: normalized.artifactTrust,
+    cacheDir: current.options.cacheDir,
+    coverage: current.coverage.enabled,
+    exclude: normalized.exclude.slice(DEFAULT_EXCLUDE.length),
+    extraFiles: current.structuralFiles,
+    files: [],
+    frameworkFingerprint: frameworkFingerprint(normalized.frameworks),
+    fresh: normalized.fresh,
+    ignoreChanges: normalized.ignoreChanges,
+    ignoredPrefixes,
+    include: normalized.include,
+    log: normalized.log,
+    onUnknownChange: normalized.onUnknownChange,
+    ...(shard === undefined
+      ? {}
+      : {
+          partition: {
+            ...(normalized.shardGroup === undefined
+              ? {}
+              : { group: normalized.shardGroup }),
+            index: shard.index,
+            total: shard.count,
+          },
+        }),
+    projectCache: true,
+    root: current.root,
+    runner: 'vitest',
+    verificationRunner: `vitest:${projectRelative(current.root, current.options.cacheDir) ?? current.options.cacheDir}`,
+  })
+  const telemetry = RunTelemetry.configured()
+  if (telemetry !== undefined) current.telemetry = telemetry
+  const span = telemetry?.span('tia.prepare')
+  try {
+    await current.run.prepare(false)
+    span?.('success')
+  } catch (error) {
+    span?.('failure', error)
+    telemetry?.finish('failure')
+    throw error
+  }
+  current.partition = current.run.partition
   current.active = true
   vitest.config.reporters.push(new TiaReporter(current))
 }
@@ -528,11 +511,7 @@ export function tia(options: TiaOptions = {}): Plugin {
       )
       if (relativeId === null) return
 
-      const instrumenter = (current.instrumenter ??= createInstrumenter({
-        coverageVariable: '__coverage__',
-        esModules: true,
-        produceSourceMap: true,
-      }))
+      const instrumenter = (current.instrumenter ??= sourceInstrumenter())
       try {
         const inputMap = this.getCombinedSourcemap()
         const transformed = instrumenter.instrumentSync(

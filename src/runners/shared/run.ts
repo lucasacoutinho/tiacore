@@ -1,15 +1,11 @@
+import { globSync, statSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 
-import * as Effect from 'effect/Effect'
-import { globSync } from 'tinyglobby'
-
-import type { CachedTestResult } from '../../core/runtime.ts'
-import type { TiaObservation } from '../../engine/core.ts'
-import type { CoreRun } from '../../engine/core-run.ts'
-import { formatRunPlanDetails } from '../../engine/explain.ts'
-import { slash } from '../../engine/host-path.ts'
-import { skippedCommitMessage } from '../../engine/lifecycle.ts'
-import { runPromise, type HostServices } from '../../host/runtime.ts'
+import type { CachedTestResult, TiaRuntimeGraph } from '../../core/runtime.ts'
+import type { TiaObservation } from '../../core/core-options.ts'
+import type { CoreRun } from '../../native/core.ts'
+import { formatRunPlanDetails } from '../../native/engine.ts'
+import { slash } from '../../native/paths.ts'
 import { fullyExecutedFiles } from './observations.ts'
 import type { TiaRunnerResult } from './types.ts'
 
@@ -36,14 +32,18 @@ export interface RunnerKernel {
   readonly files: readonly string[]
   readonly label: 'bun' | 'node'
   readonly log: boolean
+  readonly report?: (graph: TiaRuntimeGraph) => string | null
   readonly observeCachedCases: (
     results: readonly CachedTestResult[],
-  ) => Effect.Effect<FileObservations, never, HostServices>
-  readonly observeFiles: (
-    files: readonly string[],
-  ) => Effect.Effect<FileObservations, never, HostServices>
+  ) => Promise<FileObservations>
+  readonly observeFiles: (files: readonly string[]) => Promise<FileObservations>
   readonly root: string
 }
+
+const excludedTestPath = (name: string) =>
+  slash(name)
+    .split('/')
+    .some((segment) => segment === 'node_modules' || segment === '.tia')
 
 /** Resolves glob patterns against `root`, absolute, de-duplicated and sorted. */
 export function resolveTestFiles(
@@ -53,10 +53,11 @@ export function resolveTestFiles(
   return [
     ...new Set(
       patterns.flatMap((pattern) =>
-        globSync(pattern, {
-          cwd: root,
-          ignore: ['**/node_modules/**', '**/.tia/**'],
-        }).map((file) => resolve(root, file)),
+        globSync(pattern, { cwd: root, exclude: excludedTestPath })
+          .map((file) => resolve(root, file))
+          .filter((file) =>
+            statSync(file, { throwIfNoEntry: false })?.isFile(),
+          ),
       ),
     ),
   ].sort()
@@ -82,7 +83,7 @@ export async function runKernel(
   kernel: RunnerKernel,
 ): Promise<TiaRunnerResult> {
   const { core, label } = kernel
-  const plan = await runPromise(core.prepare())
+  const plan = await core.prepare()
   print(
     kernel,
     plan.mode === 'record'
@@ -98,16 +99,16 @@ export async function runKernel(
       ? relativeTestFiles(kernel.root, kernel.files)
       : plan.wholeTestFiles
 
-  const observe = Effect.gen(function* () {
-    if (plan.mode === 'record') return yield* kernel.observeFiles(kernel.files)
-    const whole = yield* kernel.observeFiles(
+  const observe = async () => {
+    if (plan.mode === 'record') return await kernel.observeFiles(kernel.files)
+    const whole = await kernel.observeFiles(
       plan.wholeTestFiles.map((file) => resolve(kernel.root, file)),
     )
     const cached = plan.affectedTestIds.flatMap((id) => {
       const result = plan.graph?.results[id]
       return result === undefined ? [] : [result]
     })
-    const cases = yield* kernel.observeCachedCases(cached)
+    const cases = await kernel.observeCachedCases(cached)
     return {
       complete: whole.complete && cases.complete,
       fullyExecuted: [
@@ -116,22 +117,21 @@ export async function runKernel(
       ],
       observations: [...whole.observations, ...cases.observations],
     } satisfies FileObservations
-  })
-  const { complete, fullyExecuted, observations } = await runPromise(observe)
+  }
+  const { complete, fullyExecuted, observations } = await observe()
 
   let saved = false
   if (complete) {
-    const outcome = await runPromise(
-      core.commitOutcome(
-        observations,
-        fullyExecutedFiles(plan, observations, [
-          ...wholeFiles,
-          ...(fullyExecuted ?? []),
-        ]),
-      ),
+    const outcome = await core.commitOutcome(
+      observations,
+      fullyExecutedFiles(plan, observations, [
+        ...wholeFiles,
+        ...(fullyExecuted ?? []),
+      ]),
+      kernel.report,
     )
-    if (outcome._tag === 'Committed') saved = true
-    else if (kernel.log) console.warn(skippedCommitMessage(outcome))
+    if (outcome.status === 'committed') saved = true
+    else if (kernel.log) console.warn(outcome.reason)
   } else if (kernel.log) {
     console.error(
       `TIA ${label} could not vouch for this run (a module failed to load, a child crashed or timed out); the graph was not saved.`,

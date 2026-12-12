@@ -1,5 +1,6 @@
-import { CoreRun } from '../../engine/core-run.ts'
-import { normalizedConcurrency } from '../../engine/scheduling.ts'
+import { CoreRun } from '../../native/core.ts'
+import { normalizedConcurrency } from '../../native/engine.ts'
+import { coverageReport } from '../shared/coverage-report.ts'
 import {
   relativeTestFiles,
   resolveTestFiles,
@@ -43,6 +44,7 @@ class NodeTiaRunner implements TiaRunner {
   private readonly files: string[]
   private readonly log: boolean
   private readonly root: string
+  private readonly coverage: TiaRunnerOptions['coverage']
 
   constructor(options: TiaRunnerOptions) {
     this.root = canonicalNodePath(options.root ?? process.cwd())
@@ -52,6 +54,7 @@ class NodeTiaRunner implements TiaRunner {
       options.files ?? DEFAULT_NODE_TESTS,
     )
     this.log = options.log ?? true
+    this.coverage = options.coverage
     this.core = new CoreRun({
       ...options,
       files: options.files ?? DEFAULT_NODE_TESTS,
@@ -73,10 +76,12 @@ class NodeTiaRunner implements TiaRunner {
       log: this.log,
       root: this.root,
     }
+    const report = coverageReport(this.root, this.coverage, this.log)
     return await runKernel({
       core: this.core,
       files: this.files,
       label: 'node',
+      ...(report === undefined ? {} : { report }),
       log: this.log,
       observeCachedCases: (results) => observeNodeCachedCases(context, results),
       observeFiles: (files) => observeNodeFiles(context, files),

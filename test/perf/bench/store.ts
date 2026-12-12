@@ -2,18 +2,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import * as NodeServices from '@effect/platform-node/NodeServices'
-import * as Effect from 'effect/Effect'
-import * as Layer from 'effect/Layer'
-import * as ManagedRuntime from 'effect/ManagedRuntime'
-
 import type {
   TiaCoverageRecord,
   TiaRuntimeGraph,
 } from '../../../src/core/runtime.ts'
-import { GraphStore } from '../../../src/engine/ports.ts'
-import { GraphStoreLive } from '../../../src/engine/state/graph-store.ts'
-import { updateGraph } from '../../../src/engine/state/update.ts'
+import {
+  commitRuntimeGraph,
+  readRuntimeGraph,
+  updateRuntimeGraph,
+} from '../../../src/native/store.ts'
 import { versus } from '../../support/bench-report.ts'
 import {
   LARGE_GRAPH,
@@ -64,11 +61,6 @@ interface Timings {
   update: number
 }
 
-const makeRuntime = () =>
-  ManagedRuntime.make(
-    GraphStoreLive.pipe(Layer.provideMerge(NodeServices.layer)),
-  )
-
 interface State {
   readonly current: TiaRuntimeGraph
   readonly old: LegacyRuntimeGraph
@@ -76,7 +68,6 @@ interface State {
   readonly oldUpdate: LegacyUpdate
   /** A project holding the graph's test files, which both updates check. */
   readonly root: string
-  readonly runtime: ReturnType<typeof makeRuntime>
 }
 
 const UPDATED_AT = '2026-01-02T00:00:00.000Z'
@@ -95,34 +86,21 @@ function settle(): void {
   globalThis.gc?.()
 }
 
-async function currentStore(inputs: State): Promise<Timings> {
+function currentStore(inputs: State): Timings {
   const directory = fresh()
-  const run = <A>(
-    effect: Effect.Effect<
-      A,
-      unknown,
-      ManagedRuntime.ManagedRuntime.Services<State['runtime']>
-    >,
-  ) => inputs.runtime.runPromise(effect)
   settle()
-  const full = await timedAsync(() =>
-    run(
-      Effect.flatMap(GraphStore, (store) =>
-        store.commit(directory, {
-          expected: null,
-          expectedDigest: null,
-          graph: inputs.current,
-        }),
-      ),
-    ),
+  const full = timed(() =>
+    commitRuntimeGraph(directory, {
+      expected: null,
+      expectedDigest: null,
+      graph: inputs.current,
+    }),
   )
   if (full.value.status !== 'committed') {
     throw new Error(`the first commit was ${full.value.status}`)
   }
   settle()
-  const read = await timedAsync(() =>
-    run(Effect.flatMap(GraphStore, (store) => store.read(directory))),
-  )
+  const read = timed(() => readRuntimeGraph(directory))
   const stored = read.value
   if (stored.graph === null) throw new Error('the store read no graph')
   const previous = stored.graph
@@ -131,43 +109,36 @@ async function currentStore(inputs: State): Promise<Timings> {
     previous.collectionCoverage[rerun.file] ?? {},
   )
   settle()
-  const update = await timedAsync(() =>
-    run(
-      updateGraph({
-        collectionCoverage: new Map([[rerun.file, collection]]),
-        collectionFiles: new Map([
-          [rerun.file, [...(previous.collectionFiles[rerun.file] ?? [])]],
-        ]),
-        executedFiles: [rerun.file],
-        fullyExecutedFiles: [],
-        header: {
-          baseline: structuredClone(previous.baseline),
-          complete: true,
-          coverageComplete: true,
-          fingerprint: previous.fingerprint,
-          partition: null,
-          updatedAt: UPDATED_AT,
-        },
-        presentFiles: [rerun.file],
-        previous,
-        results: new Map([[rerun.id, rerun.result]]),
-        root: inputs.root,
-        testCoverage: new Map([[rerun.id, rerun.coverage]]),
-        testEdges: new Map([[rerun.id, rerun.edge]]),
-      }),
-    ),
+  const update = timed(() =>
+    updateRuntimeGraph({
+      collectionCoverage: { [rerun.file]: collection },
+      collectionFiles: {
+        [rerun.file]: [...(previous.collectionFiles[rerun.file] ?? [])],
+      },
+      executedFiles: [rerun.file],
+      fullyExecutedFiles: [],
+      header: {
+        baseline: structuredClone(previous.baseline),
+        complete: true,
+        coverageComplete: true,
+        fingerprint: previous.fingerprint,
+        updatedAt: UPDATED_AT,
+      },
+      presentFiles: [rerun.file],
+      previous,
+      results: { [rerun.id]: rerun.result },
+      root: inputs.root,
+      testCoverage: { [rerun.id]: rerun.coverage },
+      testEdges: { [rerun.id]: rerun.edge },
+    }),
   )
   settle()
-  const small = await timedAsync(() =>
-    run(
-      Effect.flatMap(GraphStore, (store) =>
-        store.commit(directory, {
-          expected: previous,
-          expectedDigest: stored.digest,
-          graph: update.value,
-        }),
-      ),
-    ),
+  const small = timed(() =>
+    commitRuntimeGraph(directory, {
+      expected: previous,
+      expectedDigest: stored.digest,
+      graph: update.value,
+    }),
   )
   if (small.value.status !== 'committed') {
     throw new Error(`the small commit was ${small.value.status}`)
@@ -267,7 +238,9 @@ export const store: Workload = {
     if (state === undefined) throw new Error('store ran before its setup')
     const inputs = state
     const timings = await bothVersionsAsync(index, (version) =>
-      version === 'current' ? currentStore(inputs) : legacyStore(inputs),
+      version === 'current'
+        ? Promise.resolve(currentStore(inputs))
+        : legacyStore(inputs),
     )
     for (const directory of directories.splice(0)) {
       rmSync(directory, { force: true, recursive: true })
@@ -295,18 +268,16 @@ export const store: Workload = {
       oldStore: await legacy<LegacyStore>('engine/state/store.js'),
       oldUpdate: await legacy<LegacyUpdate>('engine/state/update.js'),
       root: project(),
-      runtime: makeRuntime(),
     }
   },
   summary: `GraphStore commit, read, one-test update and small commit on a runtime graph of ${LARGE_GRAPH.tests} tests with per-test coverage, in-process, on disk`,
-  async teardown() {
+  teardown() {
     for (const directory of directories.splice(0)) {
       rmSync(directory, { force: true, recursive: true })
     }
     if (state !== undefined) {
       rmSync(state.root, { force: true, recursive: true })
     }
-    await state?.runtime.dispose()
     state = undefined
   },
   warmup: 1,

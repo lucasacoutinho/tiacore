@@ -6,6 +6,13 @@ lockfile, package manifest, tsconfig, jsconfig, or Vite or Vitest config in a
 parent of the project root is structural. `ignoreChanges` and
 `onUnknownChange: 'ignore'` do not skip it.
 
+## Native addon
+
+`TIACORE_NATIVE_BINDING` points to a compatible native addon. A relative path
+resolves from the process's working directory. The
+[native addon reference](../public-api.md#native-addon-loading) lists the
+default platform binaries.
+
 ## Vitest options
 
 ```ts
@@ -67,8 +74,8 @@ namespaced by runner.
 
 Artifact candidates are signed by default. If no trusted public key verifies a
 candidate, TIA ignores it and records a full baseline. `allowUnsigned: true` is
-an explicit migration escape hatch for a controlled local source; do not use it
-for downloaded CI artifacts.
+available for controlled local sources. Require signatures for downloaded CI
+artifacts.
 
 ## Coverage
 
@@ -78,7 +85,7 @@ file's static coverage maps from its own instrumentation, so disable Vitest's
 `experimental.fsModuleCache` while TIA records; otherwise TIA leaves the graph
 unchanged and warns. An object can configure source inclusion, exclusions,
 cleaning, failed-run reporting, report paths, reporter tuples, watermarks, and
-Vitest-compatible thresholds:
+Vitest-compatible thresholds.
 
 ```ts
 tia({
@@ -124,7 +131,7 @@ graph cannot prove an owner for code it has never observed.
 
 Files selected through runtime strings or another process do not appear in a
 JavaScript import graph. Add explicit framework evidence when ownership is
-stable:
+stable.
 
 ```ts
 tia({
@@ -157,7 +164,7 @@ a child executed. Custom adapters can implement `TiaFrameworkEdgeAdapter`.
 ## Cached reporter events
 
 Built-in Vitest reporters describe only work executed in the current process. An
-external reporter can explicitly receive detached cached outcomes:
+external reporter can receive detached cached outcomes.
 
 ```ts
 const externalReporter = new ExternalReporter()
@@ -193,7 +200,7 @@ for custom logs.
   applies.
 - Cached failures always rerun.
 - Changes made during execution prevent graph promotion.
-- A failed or incomplete run does not replace the last valid graph.
+- An incomplete run cannot replace the last valid graph.
 - Concurrent cases share conservative whole-file evidence because their coverage
   counters overlap.
 

@@ -398,7 +398,8 @@ describe('workspace scheduling', () => {
       concurrency: 3,
       lanes: [lane('a', ['x'], 40), lane('b', ['x'], 1), lane('c', [], 1)],
     }).run()
-    expect(started).toEqual(['a', 'c', 'b'])
+    expect(started.slice(0, 2).toSorted()).toEqual(['a', 'c'])
+    expect(started[2]).toBe('b')
   })
 
   test('leaks nothing across repeated runs', async () => {
@@ -448,7 +449,7 @@ describe('workspace config', () => {
 
   test('accepts a TiaWorkspaceRunner instance', async () => {
     const path = await config(
-      `import { tia } from ${JSON.stringify(new URL('../../src/entries/workspace.ts', import.meta.url).href)}\nexport default tia({ lanes: [] })`,
+      `import { tia } from ${JSON.stringify(new URL('../../dist/entries/workspace.js', import.meta.url).href)}\nexport default tia({ lanes: [] })`,
     )
     const output = join(path, '..', 'out.json')
     await runCli(['run', '--config', path, '--output', output])

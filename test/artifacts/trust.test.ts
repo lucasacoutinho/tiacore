@@ -3,16 +3,17 @@ import { createPublicKey, generateKeyPairSync, verify } from 'node:crypto'
 import { describe, expect, test } from 'vitest'
 
 import {
-  attestationPayload,
   type TiaArtifactClaimV1,
   type TiaArtifactTrustPolicy,
 } from '../../src/core/artifacts.ts'
+import { canonicalJsonString } from '../../src/native/protocol.ts'
+import { attestationPayload } from '../../src/native/artifacts.ts'
 import type { TiaRuntimeGraph } from '../../src/core/runtime.ts'
 import {
   createArtifactAttestation,
   parseArtifactAttestation,
   verifyArtifactAttestation,
-} from '../../src/engine/artifacts/trust.ts'
+} from '../../src/entries/artifacts.ts'
 import {
   cacheDirectory,
   graph as baseGraph,
@@ -243,7 +244,7 @@ describe('signing payload and keys', () => {
 
   test('keys sort by UTF-16 code unit, arrays keep their order', () => {
     expect(
-      attestationPayload({
+      canonicalJsonString({
         algorithm: 'Ed25519',
         claim: { z: 1, a: [3, { b: 1, a: 2 }], '\u{1F600}': 0, '～': 0 },
         keyId: 'k',

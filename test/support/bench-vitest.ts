@@ -33,8 +33,8 @@ const plugins: Record<Exclude<Tool, 'plain'>, string> = {
 }
 
 export interface ProjectShape {
-  /** `effect` writes `it.effect` tests that fork fibers. */
-  readonly kind: 'effect' | 'plain'
+  /** Async tests run several promise chains concurrently. */
+  readonly kind: 'async' | 'plain'
   /** Source modules the test files share. */
   readonly modules: number
   readonly testFiles: number
@@ -48,8 +48,8 @@ export const PLAIN_PROJECT: ProjectShape = {
   testsPerFile: 5,
 }
 
-/** Fibers each Effect test forks and joins, and one more it leaves running. */
-const FIBERS = 16
+/** Promise chains each async test starts and waits for. */
+const TASKS = 16
 
 export const testsIn = (shape: ProjectShape): number =>
   shape.testFiles * shape.testsPerFile
@@ -89,36 +89,19 @@ function testFile(shape: ProjectShape, file: number): string {
   expect(${call(first, 0)} + ${call(second, 1)}).toBeTypeOf('number')
 })`
     }
-    return `it.effect('case ${test}', () =>
-  Effect.gen(function* () {
-    yield* Effect.forkDetach(Effect.sleep(1))
-    const fibers = yield* Effect.forEach(
-      Array.from({ length: ${FIBERS} }, (_, n) => n),
-      (n) =>
-        Effect.forkChild(
-          Effect.gen(function* () {
-            yield* Effect.yieldNow
-            const a = ${call(first, 0)}
-            yield* Effect.yieldNow
-            return a + ${call(second, 1)} + n
-          }),
-        ),
-    )
-    const results = yield* Effect.forEach(fibers, Fiber.join)
-    expect(results).toHaveLength(${FIBERS})
-  }),
-)`
+    return `test('case ${test}', async () => {
+  const results = await Promise.all(
+    Array.from({ length: ${TASKS} }, async (_, index) => {
+      await Promise.resolve()
+      const first = ${call(first, 0)}
+      await Promise.resolve()
+      return first + ${call(second, 1)} + index
+    }),
+  )
+  expect(results).toHaveLength(${TASKS})
+})`
   }).join('\n\n')
-  return shape.kind === 'plain'
-    ? `import { expect, test } from 'vitest'\n${imports}\n\n${tests}\n`
-    : `import { it } from '@effect/vitest'
-import * as Effect from 'effect/Effect'
-import * as Fiber from 'effect/Fiber'
-import { expect } from 'vitest'
-${imports}
-
-${tests}
-`
+  return `import { expect, test } from 'vitest'\n${imports}\n\n${tests}\n`
 }
 
 function config(tool: Tool): string {
@@ -228,7 +211,7 @@ function countOf(line: string, label: string): number {
  */
 export function runVitest(root: string): VitestRun {
   // The repository's node_modules, linked so the project resolves vitest,
-  // vite, effect and the plugins' dependencies.
+  // Vite and the plugins' dependencies.
   if (!existsSync(join(root, 'node_modules'))) linkModules(root)
   const started = performance.now()
   const result = spawnSync(process.execPath, [vitestBin, 'run'], {

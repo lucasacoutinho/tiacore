@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 
-import { createImpactPlan } from '../../../src/engine/plan/protocol.ts'
+import { createImpactPlan } from '../../../src/entries/core.ts'
 import { legacy } from '../../support/legacy.ts'
 import { scaleGraph } from '../../support/scale-graph.ts'
 

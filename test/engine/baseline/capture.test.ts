@@ -1,4 +1,10 @@
 import {
+  captureBaseline,
+  changedSince as changesFromBaseline,
+  currentGitSha as currentSha,
+  isGitAncestor as isAncestor,
+} from '../../../src/native/engine.ts'
+import {
   chmodSync,
   mkdirSync,
   rmSync,
@@ -9,13 +15,10 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 
-import * as Effect from 'effect/Effect'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import type { Baseline } from '../../../src/core/runtime.ts'
-import { Baselines } from '../../../src/engine/ports.ts'
 import { legacy } from '../../support/legacy.ts'
-import { EngineLive } from '../support/layers.ts'
 import {
   cleanupScratch,
   commit,
@@ -40,21 +43,13 @@ const oracle = await legacy<{
   isAncestor: (root: string, a: string, d: string) => boolean
 }>('engine/baseline/capture.js')
 
-const run = <A>(program: Effect.Effect<A, never, Baselines>): Promise<A> =>
-  Effect.runPromise(program.pipe(Effect.provide(EngineLive)))
-
 const capture = (root: string, ignored: string[] = []) =>
-  run(Effect.flatMap(Baselines, (b) => b.capture(root, ignored)))
+  captureBaseline(root, ignored)
 const changedSince = (
   root: string,
   baseline: Baseline,
   ignored: string[] = [],
-) =>
-  run(Effect.flatMap(Baselines, (b) => b.changedSince(root, baseline, ignored)))
-const currentSha = (root: string) =>
-  run(Effect.flatMap(Baselines, (b) => b.currentSha(root)))
-const isAncestor = (root: string, a: string, d: string) =>
-  run(Effect.flatMap(Baselines, (b) => b.isAncestor(root, a, d)))
+) => changesFromBaseline(root, baseline, ignored)
 
 afterEach(cleanupScratch)
 

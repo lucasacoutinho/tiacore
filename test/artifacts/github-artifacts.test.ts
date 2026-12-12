@@ -1,11 +1,14 @@
 import { strToU8, zipSync } from 'fflate'
-import * as Effect from 'effect/Effect'
+import {
+  createServer,
+  type Server,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { TiaArtifactProvider } from '../../src/core/artifacts.ts'
 import type { TiaRuntimeGraph } from '../../src/core/runtime.ts'
-import { createGitHubActionsArtifactProvider } from '../../src/engine/artifacts/github-actions.ts'
-import { readBoundedResponse } from '../../src/engine/artifacts/http.ts'
 import {
   archiveGraph,
   cacheDirectory as cacheDir,
@@ -13,15 +16,40 @@ import {
   readStored,
   restore as restoreGraphFromArtifacts,
   writeStored,
-} from './support.ts'
+  createGitHubActionsArtifactProvider,
+  getBytes,
+} from './provider-fixture.ts'
 
 const unsigned = { allowUnsigned: true }
 
-function options(
-  value: Parameters<typeof createGitHubActionsArtifactProvider>[0] = {},
-): Parameters<typeof createGitHubActionsArtifactProvider>[0] {
+const servers: Server[] = []
+async function localServer(
+  handler: (request: IncomingMessage, response: ServerResponse) => void,
+): Promise<string> {
+  const server = createServer(handler)
+  servers.push(server)
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string')
+    throw new Error('server failed to bind')
+  return `http://127.0.0.1:${address.port}`
+}
+
+afterEach(async () => {
+  vi.unstubAllEnvs()
+  await Promise.all(
+    servers
+      .splice(0)
+      .map(
+        (server) =>
+          new Promise<void>((resolve) => server.close(() => resolve())),
+      ),
+  )
+})
+
+function options(apiUrl: string, value: Record<string, unknown> = {}) {
   return {
-    apiUrl: 'https://api.github.test',
+    apiUrl,
     artifactName: 'tiacore',
     maxArtifacts: 20,
     repository: 'owner/repo',
@@ -30,34 +58,18 @@ function options(
   }
 }
 
-function response(body: unknown, init: ResponseInit = {}): Response {
-  return new Response(
-    body instanceof Uint8Array ? body : JSON.stringify(body),
-    init,
-  )
-}
-
-afterEach(() => {
-  vi.unstubAllEnvs()
-})
-
 describe('GitHub Actions artifact discovery', () => {
   test('stops reading a streamed archive at the byte limit', async () => {
-    let cancelled = false
-    const body = new ReadableStream<Uint8Array>({
-      cancel() {
-        cancelled = true
-      },
-      start(controller) {
-        controller.enqueue(new Uint8Array([1, 2, 3]))
-        controller.enqueue(new Uint8Array([4, 5, 6]))
-      },
+    let closed = false
+    const base = await localServer((_request, response) => {
+      response.write('123')
+      response.write('456')
+      response.on('close', () => {
+        closed = true
+      })
     })
-
-    await expect(
-      Effect.runPromise(readBoundedResponse(new Response(body), 4)),
-    ).resolves.toBeNull()
-    expect(cancelled).toBe(true)
+    await expect(getBytes(base, {}, 4)).resolves.toBeNull()
+    await vi.waitFor(() => expect(closed).toBe(true))
   })
 
   test('extracts only graph entries from an archive', () => {
@@ -107,36 +119,41 @@ describe('GitHub Actions artifact discovery', () => {
     const compatible = zipSync({
       'graph.json': strToU8(JSON.stringify(graph('current'))),
     })
-    const request = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        response({
-          artifacts: [
-            {
-              archive_download_url: 'https://download.test/new',
-              created_at: '2026-07-29T12:00:00Z',
-              expired: false,
-              id: 2,
-              name: 'tiacore-new',
-              size_in_bytes: incompatible.byteLength,
-              workflow_run: { head_branch: 'main', id: 20 },
-            },
-            {
-              archive_download_url: 'https://download.test/old',
-              created_at: '2026-07-28T12:00:00Z',
-              expired: false,
-              id: 1,
-              name: 'tiacore-old',
-              size_in_bytes: compatible.byteLength,
-              workflow_run: { head_branch: 'main', id: 10 },
-            },
-          ],
-        }),
-      )
-      .mockResolvedValueOnce(response(incompatible))
-      .mockResolvedValueOnce(response(compatible))
+    const requests: Array<[string | undefined, string | undefined]> = []
+    let base = ''
+    base = await localServer((request, response) => {
+      requests.push([request.url, request.headers.authorization])
+      if (request.url?.startsWith('/repos/')) {
+        response.end(
+          JSON.stringify({
+            artifacts: [
+              {
+                archive_download_url: `${base}/new`,
+                created_at: '2026-07-29T12:00:00Z',
+                expired: false,
+                id: 2,
+                name: 'tiacore-new',
+                size_in_bytes: incompatible.length,
+                workflow_run: { head_branch: 'main', id: 20 },
+              },
+              {
+                archive_download_url: `${base}/old`,
+                created_at: '2026-07-28T12:00:00Z',
+                expired: false,
+                id: 1,
+                name: 'tiacore-old',
+                size_in_bytes: compatible.length,
+                workflow_run: { head_branch: 'main', id: 10 },
+              },
+            ],
+          }),
+        )
+      } else
+        response.end(
+          Buffer.from(request.url === '/new' ? incompatible : compatible),
+        )
+    })
     const target = cacheDir()
-
     const result = await restoreGraphFromArtifacts({
       cacheDir: target,
       fingerprint: 'current',
@@ -144,73 +161,70 @@ describe('GitHub Actions artifact discovery', () => {
       trust: unsigned,
       providers: [
         createGitHubActionsArtifactProvider(
-          options({ artifactName: 'tiacore-*', branch: 'main' }),
-          request,
+          options(base, { artifactName: 'tiacore-*', branch: 'main' }),
         ),
       ],
     })
-
     expect(result).toEqual({
       artifactId: 1,
       provider: 'GitHub Actions',
       reason: 'compatible artifact restored',
       restored: true,
-      trust: {
-        reason: 'unsigned artifacts explicitly allowed',
-      },
+      trust: { reason: 'unsigned artifacts explicitly allowed' },
     })
     expect(await readStored(target)).toMatchObject({ fingerprint: 'current' })
-    expect(request).toHaveBeenNthCalledWith(
-      1,
-      'https://api.github.test/repos/owner/repo/actions/artifacts?per_page=100',
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          Authorization: 'Bearer test-token',
-        }),
-      }),
-    )
+    expect(requests).toEqual([
+      ['/repos/owner/repo/actions/artifacts?per_page=100', 'Bearer test-token'],
+      ['/new', 'Bearer test-token'],
+      ['/old', 'Bearer test-token'],
+    ])
   })
 
   test('finds a runner-namespaced graph in an exact workflow run', async () => {
     const archive = zipSync({
       'node/graph.json': strToU8(JSON.stringify(graph('node-current'))),
     })
-    const request = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        response({
-          artifacts: [
-            {
-              archive_download_url: 'https://download.test/node',
-              created_at: '2026-07-29T12:00:00Z',
-              expired: false,
-              id: 7,
-              name: 'tiacore',
-              size_in_bytes: archive.byteLength,
-            },
-          ],
-        }),
-      )
-      .mockResolvedValueOnce(response(archive))
-
+    const requests: string[] = []
+    let base = ''
+    base = await localServer((request, response) => {
+      requests.push(request.url ?? '')
+      if (request.url?.startsWith('/repos/'))
+        response.end(
+          JSON.stringify({
+            artifacts: [
+              {
+                archive_download_url: `${base}/node`,
+                created_at: '2026-07-29T12:00:00Z',
+                expired: false,
+                id: 7,
+                name: 'tiacore',
+                size_in_bytes: archive.length,
+              },
+            ],
+          }),
+        )
+      else response.end(Buffer.from(archive))
+    })
     const result = await restoreGraphFromArtifacts({
       cacheDir: cacheDir(),
       fingerprint: 'node-current',
       log: false,
       trust: unsigned,
       providers: [
-        createGitHubActionsArtifactProvider(options({ runId: '99' }), request),
+        createGitHubActionsArtifactProvider(options(base, { runId: '99' })),
       ],
       runner: 'node',
     })
-
     expect(result.restored).toBe(true)
-    expect(request.mock.calls[0]?.[0]).toContain(
-      '/actions/runs/99/artifacts?name=tiacore',
-    )
+    expect(requests[0]).toContain('/actions/runs/99/artifacts?name=tiacore')
   })
 
   test('fails closed when configuration, API data, or archives are invalid', async () => {
+    const requests: string[] = []
+    const base = await localServer((request, response) => {
+      requests.push(request.url ?? '')
+      response.writeHead(403).end(JSON.stringify({ message: 'rate limited' }))
+    })
     const target = cacheDir()
     const noRepository = await restoreGraphFromArtifacts({
       cacheDir: target,
@@ -219,27 +233,24 @@ describe('GitHub Actions artifact discovery', () => {
       trust: unsigned,
       providers: [
         createGitHubActionsArtifactProvider(
-          options({ repository: 'not-a-repository' }),
-          vi.fn(),
+          options(base, { repository: 'not-a-repository' }),
         ),
       ],
     })
     expect(noRepository.restored).toBe(false)
-
-    const request = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(response({ message: 'rate limited' }, { status: 403 }))
+    expect(requests).toEqual([])
     const unavailable = await restoreGraphFromArtifacts({
       cacheDir: target,
       fingerprint: 'current',
       log: false,
       trust: unsigned,
-      providers: [createGitHubActionsArtifactProvider(options(), request)],
+      providers: [createGitHubActionsArtifactProvider(options(base))],
     })
     expect(unavailable).toEqual({
       reason: 'no provider returned a compatible artifact',
       restored: false,
     })
+    expect(requests).toHaveLength(1)
   })
 
   test('supports a non-GitHub provider through the shared contract', async () => {

@@ -1,42 +1,57 @@
 # Public API
 
-tiacore has sixteen primary supported entry points plus the Playwright reporter
-configuration target. Everything below `dist/` or an internal `src/` folder is
-private and may change without notice.
+`package.json` declares 15 exports, including the root, the Playwright reporter
+subpath, and `./package.json`. The package uses ESM. Public APIs return plain
+values and Promises and expose TypeScript interfaces and types. Files below
+`dist/` and `src/` are internal.
+
+## Native addon loading
+
+The root tarball contains the JavaScript entry points and declarations. npm
+selects an optional platform package using the operating system, architecture,
+and, on Linux, C library. Each platform package exports its addon at `.` and its
+executable at `./bin`.
+
+| Platform               | npm platform package                      |
+| ---------------------- | ----------------------------------------- |
+| Linux x64 with glibc   | `@lucasacoutinho/tiacore-linux-x64-gnu`   |
+| Linux arm64 with glibc | `@lucasacoutinho/tiacore-linux-arm64-gnu` |
+| macOS arm64            | `@lucasacoutinho/tiacore-darwin-arm64`    |
+| macOS x64              | `@lucasacoutinho/tiacore-darwin-x64`      |
+| Windows x64            | `@lucasacoutinho/tiacore-win32-x64-msvc`  |
+
+A nonempty `TIACORE_NATIVE_BINDING` takes precedence over platform lookup. Its
+value is a path to a compatible `.node` binary. The loader resolves a relative
+path against the process's working directory and caches the first successful
+load.
+
+### Standalone CLI
+
+The standalone Rust CLI can run `doctor` and `protocol plan` without Node.js.
+Its path within the platform package is `bin/tiacore`, or `bin/tiacore.exe` on
+Windows. Local builds place the executable at that path under `native/`.
+`npx tiacore` uses the root package's Node.js entry point. The
+`@lucasacoutinho/tiacore/core` entry point exports `resolveNativeCliPath()`.
 
 ## `@lucasacoutinho/tiacore`
 
 Remains a compatibility alias for `@lucasacoutinho/tiacore/vitest`. It exports
-named and default `tia(options?)`, the Vitest plugin factory. Public types
-cover:
+named and default `tia(options?)`, the Vitest plugin factory. The root exports
+the following public types.
 
-- plugin, coverage, framework, artifact, and replay options;
-- filesystem, GitHub Actions, GitLab CI, HTTP-manifest, and custom artifact
-  providers;
-- coverage thresholds, watermarks, and reporter tuples;
-- replay lifecycle events, baseline provenance, selection decisions, and
-  framework edge contexts.
+- Plugin, coverage, framework, artifact, and replay options.
+- Filesystem, GitHub Actions, GitLab CI, HTTP manifest, and custom artifact
+  provider types.
+- Coverage thresholds, watermarks, and reporter tuples.
+- Replay lifecycle events and framework edge contexts.
 
-The factory name is always `tia`; runner- or framework-prefixed variants are not
-part of the API.
+All runner factories use the name `tia`.
 
 ## `@lucasacoutinho/tiacore/vitest`
 
 The explicit Vitest entry point. It has the same named and default `tia()`
 factory and public option types as the root compatibility export. New Vitest
 configurations should prefer this path.
-
-The separately packaged Python SDK in `sdks/python` exports the same `tia`
-factory for pytest. It is a protocol-v1 static-impact adapter and is not an npm
-entry point.
-
-The separately packaged Go SDK in `sdks/go` exports `New(options)`, returning a
-runner with `Run(context.Context)`. Its `cmd/tiacore-go` executable discovers
-the native package graph, stores a filesystem baseline, and invokes `go test`
-with the affected packages. The portable graph uses package suites, matching the
-native runner's execution boundary. The SDK is not an npm entry point and does
-not claim cached outcomes: Go remains responsible for its own build and test
-cache.
 
 ## `@lucasacoutinho/tiacore/node` and `@lucasacoutinho/tiacore/bun`
 
@@ -56,22 +71,13 @@ The default request header is `x-tiacore-correlation-id`. Set
 `TIA_EVIDENCE_HEADER` when a deployment requires a different header. Evidence is
 inert unless a directory is configured by the runner or application.
 
-## `@lucasacoutinho/tiacore/gradle`
-
-Exports named `tia(options)`, returning a `TiaGradleRunner`. The adapter
-discovers Java and Kotlin test classes, follows transitive imports and
-same-package references to local production sources and test helpers, selects
-affected classes, delegates their execution to one native Gradle invocation, and
-validates that selected classes appear in JUnit XML. Gradle continues to own
-task caching, workers, forks, and connected devices.
-
 ## `@lucasacoutinho/tiacore/playwright`
 
-Exports overloaded named `tia()`:
+This entry point exports three overloads of `tia()`.
 
 - `tia(baseTest)` returns a Playwright fixture that records browser source-map
-  dependencies;
-- `tia()` returns the reporter tuple appended to `reporter`;
+  dependencies.
+- `tia()` returns the reporter tuple for `reporter`.
 - `tia(options)` returns a `TiaPlaywrightRunner` with an asynchronous `run()`
   method.
 
@@ -80,20 +86,27 @@ reporter tuple. Selection is conservative and file-level. Normal Playwright
 workers, retries, projects, and dependency projects remain runner-owned. The
 optional `name` assigns an independent graph to a lane when multiple lanes share
 one Playwright config. Chromium uses executed JavaScript ranges for source-map
-attribution; other browser engines use conservative map-level attribution.
+attribution. Other browser engines use conservative map-level attribution.
 `frameworks` accepts the same database, view, subprocess, and custom edge
 adapters as Vitest so browser specs can own backend or external-service files.
 
-`@lucasacoutinho/tiacore/playwright/reporter` is a supported configuration
-target used by the reporter tuple. Applications should obtain it through `tia()`
-instead of constructing the path.
+## `@lucasacoutinho/tiacore/playwright/reporter`
+
+The default export is the Playwright reporter. The reporter tuple from `tia()`
+references this subpath.
 
 ## `@lucasacoutinho/tiacore/core`
 
 Exports `TiaCore`, `TiaCoreOptions`, and `TiaObservation` for authors building a
-runner adapter. This is an advanced API: callers prepare a run plan, execute the
-selected work, and commit normalized observations. They must preserve whole-file
-fallback and failed-test rerun semantics.
+runner adapter. Callers prepare a run plan, execute the selected work, and
+commit normalized observations. They must preserve whole-file fallback and
+failed-test rerun semantics.
+
+`resolveNativeCliPath(): string` returns the absolute path to the standalone
+Rust CLI. A nonempty `TIACORE_NATIVE_CLI` takes precedence. Relative overrides
+resolve from the process's working directory. Without an override, the resolver
+checks the local build and the Git dependency build, then resolves the matching
+platform package's `./bin` export. It throws if no binary can be resolved.
 
 `RunPlan`, `RunPlanBaseline`, and `RunPlanDecision` describe the runtime
 selection receipt. Baseline data distinguishes a local graph from a restored
@@ -107,10 +120,10 @@ globs. A changed test outside that inventory is not scheduled directly, while an
 observed dependency edge from that file can still invalidate an in-scope test.
 This keeps multiple runners and acceptance lanes isolated in one repository.
 
-`TiaRuntimeGraph` and `TiaRuntimeGraphPartition` describe the JavaScript SDK's
-persisted runner cache. They are public so adapter authors can inspect a
-successful commit, but their schema is not the portable language contract. A
-schema change may force a safe cache rebuild.
+`TiaRuntimeGraph` and `TiaRuntimeGraphPartition` describe the persisted runner
+cache. They are public so adapter authors can inspect a successful commit, but
+their schema is not the portable language contract. A schema change may force a
+safe cache rebuild.
 
 The runtime graph is an in-memory contract. Its on-disk representation is a
 segmented, content-addressed state store and is not a public file-layout API.
@@ -144,7 +157,7 @@ reference implementation.
 Exports named `tia(options)`, `TiaArtifactPublisher`, the filesystem sink
 factory, artifact attestation helpers, and provider-neutral publisher, sink,
 manifest, lineage, trust-policy, and receipt types. `publish()` accepts a
-complete graph or a valid partition; `promote()` accepts only a complete
+complete graph or a valid partition. `promote()` accepts only a complete
 non-partition graph and can require complete coverage.
 
 The publisher creates a bounded ZIP with an Ed25519 attestation, records its
@@ -175,7 +188,7 @@ in the last 10 minutes. A `keep` that is not a positive integer, or a
 created. The CLI exposes `--keep`, `--max-age-days` and `--no-prune`. See
 [CI and parallelism](guides/ci-and-parallelism.md#retention-of-the-artifact-directory).
 
-The CLI exposes both states:
+The CLI exposes `publish` and `promote`.
 
 ```sh
 tiacore artifacts publish --cache-dir .tia/node \
@@ -204,26 +217,11 @@ Exports the adapter scenario catalog, receipt types, strict receipt parser, and
 features. Certification requires every scenario that applies to those claims,
 passing evidence, and at least one assertion per scenario.
 
-The CLI exposes the same gate through:
+The CLI validates certification receipts with `certify adapter`.
 
 ```sh
 tiacore certify adapter --receipt adapter-certification.json
 ```
-
-## `@lucasacoutinho/tiacore/maestro`
-
-Discovers real Maestro YAML flows, tags, and `runFlow` relationships. It exports
-catalog fingerprinting, graph recording, impact planning, and `tia(options)`.
-The returned runner executes selected flows and promotes its graph only after
-the command succeeds. Every selected suite declares a device resource lock.
-
-## `@lucasacoutinho/tiacore/k6`
-
-Discovers real k6 profile entrypoints and follows their transitive local ESM
-imports. It exports catalog fingerprinting, graph recording, lane-bounded impact
-planning, and `tia(options)`. The returned runner executes selected profiles and
-promotes its graph only after the command succeeds. Every selected suite
-declares a performance-host resource lock.
 
 ## `@lucasacoutinho/tiacore/workspace`
 
@@ -242,19 +240,19 @@ parallelism.
 
 Exports named `tia(options)`, `TiaVerifier`, and the verification receipt,
 snapshot, phase, runner, and issue types. The verifier executes the supplied
-command twice: once with normal selective behavior and once with `TIA_FRESH=1`.
-It compares complete outcomes and dependency graphs, plus coverage graphs when
-the runner declares complete coverage evidence. A `coverage-mismatch` issue
-includes `differences`: the first 8 triples of test file, source file, and
-counter kind (`statement`, `function`, or `branch`). It independently derives
-the tests required by each change from the union of the before and after
-dependency graphs, and fails when the selective phase omitted any of them.
+command selectively, then executes it again with `TIA_FRESH=1`. It compares
+complete outcomes and dependency graphs, plus coverage graphs when the runner
+declares complete coverage evidence. A `coverage-mismatch` issue includes
+`differences`: the first 8 triples of test file, source file, and counter kind
+(`statement`, `function`, or `branch`). It independently derives the tests
+required by each change from the prior baseline and the graphs recorded by both
+phases, and fails when the selective phase omitted any of them.
 
 Receipts include selection accuracy, per-runner phase metrics, and a performance
 summary with executed, replayed, and fallback counts, wall-time savings,
 execution reduction, and measured speedup.
 
-The CLI exposes the same differential gate:
+The CLI exposes the same comparison through `verify`.
 
 ```sh
 tiacore verify --output .tia/verification.json -- npm test
@@ -268,32 +266,37 @@ isolated phase snapshot. A missing or duplicate runner snapshot fails
 verification, so a command may safely cover multiple Vitest configurations or
 heterogeneous workspace lanes.
 
-The k6, Gradle, and Maestro runners and the Python and Go SDKs run suites, not
-test cases, and write a suite-granular snapshot: the same envelope with
-`kind: "protocol"`, the protocol plan and impact graph, the executed suite ids,
-and a `suiteOutcomes` map of `passed`, `failed`, or `unknown`. The receipt marks
-their entries with `unit: "suite"`. Both fields are additive and optional, so
-verification snapshot version 1 and verification receipt version 2 keep their
-numbers. A snapshot without `kind` is the test-granular one. A verification
-whose command reaches no runner that writes a snapshot fails with
-`snapshot-invalid`. See [Differential verification](guides/verification.md).
+`TiaVerificationSnapshot.baseline` optionally contains
+`TiaVerificationBaselineEvidence`, which holds the prior graph's `edges`,
+`testEdges`, and optional `failedTestIds`. The audit uses it when the run's
+graph update removes a dependency or changes a cached failure.
 
-To keep the phase snapshots, pass `--artifacts <dir>`. Each verification writes
-them to `<dir>/run-XXXXXX/selective/` and `<dir>/run-XXXXXX/full/`.
+A snapshot without `kind` or with `kind: 'runtime'` uses the runtime graph. A
+custom protocol adapter can write a `TiaProtocolVerificationSnapshot` with
+`kind: 'protocol'`, an impact graph, a plan, executed suite IDs, and
+`suiteOutcomes`. The receipt labels these entries `unit: 'suite'`. A command
+that produces no snapshots fails with `snapshot-invalid`. See
+[Differential verification](guides/verification.md).
+
+`--artifacts <dir>` keeps snapshots in `<dir>/run-XXXXXX/selective/` and
+`<dir>/run-XXXXXX/full/`.
+
+## `@lucasacoutinho/tiacore/package.json`
+
+Exports the package manifest. The `tiacore` executable is declared separately in
+`bin` and runs `dist/entries/cli.js`.
 
 ## Compatibility policy
 
-Published releases follow Semantic Versioning. Within a major version,
-documented entry points, exported TypeScript APIs, configuration, CLI behavior,
-and versioned wire contracts remain backward compatible. Removing or changing
-one incompatibly requires a new major release. Version 2.0 keeps every 1.x entry
-point and wire contract; the [migration guide](migration/1.x-to-2.0.md) lists
-what else changed.
+Published releases follow Semantic Versioning for documented entry points,
+TypeScript APIs, configuration, CLI behavior, and versioned wire contracts. The
+[2.x to 3.0 migration guide](migration/2.x-to-3.0.md) lists the changes in this
+major release.
 
 Protocol version 1, TypeScript adapter API version 1, adapter conformance
 version 1, artifact attestation and manifest version 1, verification snapshot
 version 1, and verification receipt version 2 are frozen contracts. Additive
-fields must remain optional to older consumers; an incompatible wire change
+fields must remain optional to older consumers. An incompatible wire change
 requires a new contract version.
 
 The segmented runtime-store layout is internal. A minor release may replace it

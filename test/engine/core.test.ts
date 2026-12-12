@@ -3,32 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test } from 'vitest'
 
 import { TiaCore } from '../../src/entries/core.ts'
 import { readGraphAt } from '../support/integration-project.ts'
-
-const race = vi.hoisted(() => ({
-  contents: '',
-  file: '',
-}))
-
-vi.mock('../../src/engine/plan/runtime.ts', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../src/engine/plan/runtime.ts')>()
-  const { writeFileSync: writeDuringPlan } = await import('node:fs')
-
-  return {
-    ...actual,
-    planRuntimeChanges(...args: Parameters<typeof actual.planRuntimeChanges>) {
-      const plan = actual.planRuntimeChanges(...args)
-      if (race.file !== '') {
-        writeDuringPlan(race.file, race.contents)
-      }
-      return plan
-    },
-  }
-})
 
 const temporaryDirectories: string[] = []
 
@@ -51,8 +29,6 @@ function fixture(): string {
 }
 
 afterEach(() => {
-  race.file = ''
-  race.contents = ''
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, { force: true, recursive: true })
   }
@@ -95,7 +71,7 @@ describe('runner-neutral TIA core', () => {
     expect(plan.affectedTests).toEqual(['test/a.test.ts'])
   })
 
-  test('rejects a source write that races with run planning', async () => {
+  test('rejects a source write between prepare and commit', async () => {
     const root = fixture()
     const initial = new TiaCore({
       files: ['test/**/*.test.ts'],
@@ -117,8 +93,6 @@ describe('runner-neutral TIA core', () => {
       ['test/a.test.ts'],
     )
 
-    race.file = join(root, 'src/a.ts')
-    race.contents = 'export const a = 2\n'
     const replay = new TiaCore({
       files: ['test/**/*.test.ts'],
       fresh: false,
@@ -128,6 +102,7 @@ describe('runner-neutral TIA core', () => {
     const plan = await replay.prepare()
 
     expect(plan.mode).toBe('replay')
+    writeFileSync(join(root, 'src/a.ts'), 'export const a = 2\n')
     await expect(replay.commit([], [])).resolves.toBeNull()
   })
 

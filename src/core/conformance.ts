@@ -1,5 +1,4 @@
-import { byCodeUnit } from './canonical.ts'
-import { TIA_PROTOCOL_VERSION } from './protocol.ts'
+import type { TIA_PROTOCOL_VERSION } from './protocol.ts'
 
 export const TIA_ADAPTER_CONFORMANCE_VERSION = 1 as const
 
@@ -103,71 +102,6 @@ export const TIA_ADAPTER_CONFORMANCE_SCENARIOS: readonly TiaAdapterScenarioDefin
     { feature: 'worktrees', id: 'worktree-ancestry-safe' },
   ] satisfies TiaAdapterScenarioDefinition[])
 
-/** The scenario ids a receipt must pass, in code-unit order. */
-export function requiredScenarioIds(
-  capabilityLevel: TiaAdapterCapabilityLevel,
-  features: readonly TiaAdapterFeature[],
-): string[] {
-  const enabled = new Set(features)
-  return TIA_ADAPTER_CONFORMANCE_SCENARIOS.filter(
-    (scenario) =>
-      (scenario.capabilityLevels === undefined ||
-        scenario.capabilityLevels.includes(capabilityLevel)) &&
-      (scenario.feature === undefined || enabled.has(scenario.feature)),
-  )
-    .map(({ id }) => id)
-    .sort(byCodeUnit)
-}
-
-/**
- * Judges a parsed receipt. Missing scenarios are reported before failed ones,
- * failed before assertion-free ones.
- */
-export function judgeReceipt(
-  receipt: TiaAdapterCertificationReceipt,
-):
-  | { readonly certification: TiaAdapterCertification }
-  | { readonly failure: string } {
-  const required = requiredScenarioIds(
-    receipt.capabilityLevel,
-    receipt.features,
-  )
-  const results = new Map(
-    receipt.scenarios.map((scenario) => [scenario.id, scenario]),
-  )
-  const missing = required.filter((id) => !results.has(id))
-  if (missing.length > 0) {
-    return {
-      failure: `TIA adapter certification is missing scenarios: ${missing.join(', ')}`,
-    }
-  }
-  const failed = required.filter((id) => results.get(id)?.passed !== true)
-  if (failed.length > 0) {
-    return {
-      failure: `TIA adapter certification failed scenarios: ${failed.join(', ')}`,
-    }
-  }
-  for (const id of required) {
-    if ((results.get(id)?.evidence.assertions ?? 0) < 1) {
-      return {
-        failure: `TIA adapter certification scenario ${id} has no assertions`,
-      }
-    }
-  }
-  return {
-    certification: {
-      adapter: receipt.adapter,
-      capabilityLevel: receipt.capabilityLevel,
-      features: receipt.features,
-      passedScenarios: required.length,
-      requiredScenarios: required,
-      runner: `${receipt.runner.name}@${receipt.runner.version}`,
-      sourceRevision: receipt.sourceRevision,
-    },
-  }
-}
-
-/** A scenario `executeAdapterCertification` runs as a process. */
 export interface TiaExecutableScenario {
   arguments?: string[]
   assertions?: number

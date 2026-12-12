@@ -1,18 +1,14 @@
 import { resolve } from 'node:path'
 
-import { byCodeUnit } from '../../core/canonical.ts'
+import { byCodeUnit } from '../../native/core.ts'
 import type { CachedTestResult, RunPlan } from '../../core/runtime.ts'
-import type { TiaObservation } from '../../engine/core.ts'
-import { CoreRun } from '../../engine/core-run.ts'
-import {
-  skippedCommitMessage,
-  type CommitOutcome,
-} from '../../engine/lifecycle.ts'
+import type { TiaObservation } from '../../core/core-options.ts'
+import { CoreRun } from '../../native/core.ts'
+import { missingSelectionMessage } from '../../native/engine.ts'
 import {
   normalizeProtocolPath,
   normalizeProtocolPaths,
-} from '../../engine/plan/protocol.ts'
-import { runPromise } from '../../host/runtime.ts'
+} from '../../native/protocol.ts'
 import {
   TIA_TYPESCRIPT_ADAPTER_VERSION,
   type TiaAdapterCatalog,
@@ -212,13 +208,7 @@ function uncommittable(
         !(test.source === 'baseline' && fullyExecuted.has(test.file)),
     )
     .map((test) => test.fullName)
-  return missing.length === 0
-    ? null
-    : skippedCommitMessage({ _tag: 'SelectionUnobserved', missing })
-}
-
-function skipWarning(outcome: CommitOutcome): string | null {
-  return outcome._tag === 'Committed' ? null : skippedCommitMessage(outcome)
+  return missing.length === 0 ? null : missingSelectionMessage(missing)
 }
 
 /**
@@ -296,7 +286,7 @@ export class TiaAdapter<Metadata = unknown> {
       runner: this.definition.name,
       testFiles,
     })
-    const plan = await runPromise(core.prepare())
+    const plan = await core.prepare()
     const selected = selectedTests(plan, catalog.tests)
     const defaultWholeFiles =
       plan.mode === 'record' ? testFiles : plan.wholeTestFiles
@@ -326,14 +316,13 @@ export class TiaAdapter<Metadata = unknown> {
     const refused = uncommittable(this.definition.name, selected, execution)
     const outcome =
       refused === null
-        ? await runPromise(
-            core.commitOutcome(execution.observations, wholeFiles),
-          )
+        ? await core.commitOutcome(execution.observations, wholeFiles)
         : null
-    const warning = refused ?? (outcome === null ? null : skipWarning(outcome))
+    const warning =
+      refused ?? (outcome?.status === 'skipped' ? outcome.reason : null)
     if (warning !== null && log) console.warn(warning)
     const complete = refused === null
-    const graph = outcome?._tag === 'Committed' ? outcome.graph : null
+    const graph = outcome?.status === 'committed' ? outcome.graph : null
     const success =
       complete &&
       execution.observations.every(

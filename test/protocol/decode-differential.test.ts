@@ -1,47 +1,43 @@
-import { describe, expect, it } from '@effect/vitest'
-import * as Arbitrary from 'effect/Arbitrary'
-import * as Schema from 'effect/Schema'
+import * as fc from 'fast-check'
+import { describe, expect, it } from 'vitest'
 
-import { parseImpactGraph } from '../../src/wire/decode.ts'
+import { parseImpactGraph } from '../../src/native/protocol.ts'
 import { legacy } from '../support/legacy.ts'
 
 const legacyValidate = await legacy<{
   parseImpactGraph: (value: unknown) => unknown
 }>('protocol/validate.js')
 
-const id = Arbitrary.schema(Schema.Literals(['s1', 's2', 's3', '']))
-const path = Arbitrary.schema(
-  Schema.Literals([
-    'src/a.ts',
-    './src/a.ts',
-    'src\\b.ts',
-    'lib/c.ts',
-    '/abs.ts',
-    '../out.ts',
-  ]),
+const id = fc.constantFrom('s1', 's2', 's3', '')
+const path = fc.constantFrom(
+  'src/a.ts',
+  './src/a.ts',
+  'src\\b.ts',
+  'lib/c.ts',
+  '/abs.ts',
+  '../out.ts',
 )
-const suite = Arbitrary.all({
-  dependsOn: Arbitrary.array(id, { maxLength: 2 }),
+const suite = fc.record({
+  dependsOn: fc.array(id, { maxLength: 2 }),
   file: path,
   id,
-  withDependsOn: Arbitrary.schema(Schema.Boolean),
+  withDependsOn: fc.boolean(),
 })
-const observation = Arbitrary.all({
-  confidence: Arbitrary.schema(
-    Schema.Literals(['exact', 'observed', 'guessed']),
-  ),
-  kind: Arbitrary.schema(Schema.Literals(['import', 'executed'])),
+const observation = fc.record({
+  confidence: fc.constantFrom('exact', 'observed', 'guessed'),
+  kind: fc.constantFrom('import', 'executed'),
   source: path,
   suiteId: id,
 })
-const graph = Arbitrary.all({
-  extraField: Arbitrary.schema(Schema.Boolean),
-  knownSources: Arbitrary.array(path, { maxLength: 3 }),
-  observations: Arbitrary.array(observation, { maxLength: 4 }),
-  suites: Arbitrary.array(suite, { maxLength: 3 }),
-  version: Arbitrary.schema(Schema.Literals([1, 1, 1, 2])),
-}).pipe(
-  Arbitrary.map((input) => ({
+const graph = fc
+  .record({
+    extraField: fc.boolean(),
+    knownSources: fc.array(path, { maxLength: 3 }),
+    observations: fc.array(observation, { maxLength: 4 }),
+    suites: fc.array(suite, { maxLength: 3 }),
+    version: fc.constantFrom(1, 1, 1, 2),
+  })
+  .map((input) => ({
     complete: true,
     environmentFingerprint: '',
     fingerprint: 'project',
@@ -58,8 +54,7 @@ const graph = Arbitrary.all({
       }),
     ),
     ...(input.extraField ? { unexpected: true } : {}),
-  })),
-)
+  }))
 
 // Sorts object keys and array items so that only content is compared: 1.x
 // sorts with localeCompare and builds objects in a different key order.
@@ -93,14 +88,14 @@ function outcome(parse: (value: unknown) => unknown, value: unknown): unknown {
 }
 
 describe('parseImpactGraph', () => {
-  it.prop(
-    'accepts and canonicalizes exactly the graphs 1.x accepts',
-    [graph],
-    ([candidate]) => {
-      expect(outcome(parseImpactGraph, candidate)).toEqual(
-        outcome(legacyValidate.parseImpactGraph, candidate),
-      )
-    },
-    { arbitrary: { runs: 500 } },
-  )
+  it('accepts and canonicalizes exactly the graphs 1.x accepts', () => {
+    fc.assert(
+      fc.property(graph, (candidate) => {
+        expect(outcome(parseImpactGraph, candidate)).toEqual(
+          outcome(legacyValidate.parseImpactGraph, candidate),
+        )
+      }),
+      { numRuns: 500 },
+    )
+  })
 })

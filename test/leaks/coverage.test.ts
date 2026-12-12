@@ -8,16 +8,16 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import * as Effect from 'effect/Effect'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
+import { GRAPH_SCHEMA_VERSION } from '../../src/core/runtime.ts'
 import type { TiaRuntimeGraph } from '../../src/core/runtime.ts'
-import { writeCoverageReports } from '../../src/engine/coverage/report.ts'
-import type { TiaCoverageRuntime } from '../../src/engine/coverage/types.ts'
+import { renderCoverageReports } from '../../src/runners/shared/coverage-report.ts'
+import type { TiaCoverageRuntime } from '../../src/core/coverage.ts'
 import {
   coverageMapId,
   coverageTemplate,
-} from '../../src/engine/state/coverage.ts'
+} from '../../src/runners/shared/coverage-templates.ts'
 import { assertNoLeak } from '../support/leak.ts'
 
 // A run with coverage enabled rebuilds Istanbul coverage from the
@@ -72,7 +72,7 @@ function graph(): TiaRuntimeGraph {
     edges: {},
     fingerprint: 'fp',
     results: {},
-    schema: 5,
+    schema: GRAPH_SCHEMA_VERSION,
     testCoverage: {
       t: {
         'src/a.js': { b: { 0: [1, 0] }, f: { 0: 1 }, map, s: { 0: 1, 1: 0 } },
@@ -112,9 +112,7 @@ describe('coverage reports', () => {
     const options = runtime()
     const result = await assertNoLeak(
       async () => {
-        const report = await Effect.runPromise(
-          writeCoverageReports(value, root, options),
-        )
+        const report = renderCoverageReports(value, root, options)
         expect(report.files).toBe(1)
       },
       { batches: 3, bytesPerOperation: 32_768, iterations: 25 },

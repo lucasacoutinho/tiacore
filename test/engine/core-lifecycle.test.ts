@@ -9,8 +9,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import * as ManagedRuntime from 'effect/ManagedRuntime'
-import { afterAll, afterEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { RunPlan } from '../../src/core/runtime.ts'
 import type {
@@ -19,17 +18,17 @@ import type {
   TiaReplayedTestEvent,
 } from '../../src/core/replay.ts'
 import { TiaCore, type TiaObservation } from '../../src/entries/core.ts'
-import { CoreRun } from '../../src/engine/core-run.ts'
+import { CoreRun } from '../../src/native/core.ts'
 import {
   notifyRunComplete,
   notifyRunStart,
-  replayedResults,
   replayRunEvent,
-} from '../../src/engine/replay.ts'
-import { runPromise } from '../../src/host/runtime.ts'
-import { beginRun, skippedCommitMessage } from '../../src/engine/lifecycle.ts'
+} from '../../src/native/replay.ts'
+import {
+  missingSelectionMessage,
+  replayedResults,
+} from '../../src/native/engine.ts'
 import { initRepository } from '../support/runner-project.ts'
-import { EngineLive } from './support/layers.ts'
 import { baseGraph } from './support/graphs.ts'
 
 // The runner-neutral core: options, fingerprints, run lifecycle, commit,
@@ -181,7 +180,9 @@ describe('replay adapter notification', () => {
       },
     ]
     const warnings: string[] = []
-    await notifyRunStart(adapters, plan(), (message) => warnings.push(message))
+    await notifyRunStart(adapters, plan(), [], (message) =>
+      warnings.push(message),
+    )
     expect(calls).toEqual(['first', 'third', 'fourth'])
     expect(warnings).toEqual([
       'TIA replay adapter onRunStart failed: sync boom',
@@ -195,12 +196,11 @@ describe('replay adapter notification', () => {
       onRunStart: () => void events.push('start'),
       onTestReplayed: (event) => void events.push(`adapter:${event.result.id}`),
     }
+    const replay = plan({ graph: baseGraph(), wholeTestFiles: [] })
     await notifyRunStart(
       [adapter],
-      plan({
-        graph: baseGraph(),
-        wholeTestFiles: [],
-      }),
+      replay,
+      replayedResults(replay),
       () => {},
       async (result) => {
         events.push(`host:${result.id}`)
@@ -595,10 +595,10 @@ describe('TiaCore options and lifecycle', () => {
     vi.stubEnv('TIA_VERIFICATION_DIRECTORY', join(root, 'verification'))
     vi.stubEnv('TIA_VERIFICATION_PHASE', 'sideways')
     const core = new CoreRun({ ...OPTIONS, root }, {})
-    await runPromise(core.prepare())
+    await core.prepare()
     expect(
-      await runPromise(core.commit([observation('a')], ['test/a.test.ts'])),
-    ).not.toBeNull()
+      await core.commitOutcome([observation('a')], ['test/a.test.ts']),
+    ).toMatchObject({ status: 'committed' })
     expect(existsSync(join(root, 'verification'))).toBe(false)
   })
 
@@ -610,13 +610,11 @@ describe('TiaCore options and lifecycle', () => {
 
     vi.stubEnv('TIA_FRESH', '1')
     const inherited = new CoreRun({ ...OPTIONS, root }, {})
-    expect((await runPromise(inherited.prepare())).reason).not.toBe(
-      'fresh graph requested',
-    )
+    expect((await inherited.prepare()).reason).not.toBe('fresh graph requested')
 
     vi.stubEnv('TIA_FRESH', undefined)
     const fresh = new CoreRun({ ...OPTIONS, root }, { TIA_FRESH: '1' })
-    expect(await runPromise(fresh.prepare())).toMatchObject({
+    expect(await fresh.prepare()).toMatchObject({
       mode: 'record',
       reason: 'fresh graph requested',
     })
@@ -691,43 +689,31 @@ describe('a selected test without a result', () => {
   })
 
   test('the skip names the missing tests, ten at most', () => {
-    expect(
-      skippedCommitMessage({
-        _tag: 'SelectionUnobserved',
-        missing: ['a case'],
-      }),
-    ).toBe(
+    expect(missingSelectionMessage(['a case'])).toBe(
       'TIA graph was not updated because 1 selected test reported no result; the next run selects it again. Missing: a case.',
     )
     const missing = Array.from({ length: 11 }, (_, index) => `case ${index}`)
-    expect(skippedCommitMessage({ _tag: 'SelectionUnobserved', missing })).toBe(
+    expect(missingSelectionMessage(missing)).toBe(
       `TIA graph was not updated because 11 selected tests reported no result; the next run selects them again. Missing: ${missing.slice(0, 10).join(', ')}, ….`,
     )
   })
 })
 
-describe('beginRun for a partitioned run', () => {
-  const live = ManagedRuntime.make(EngineLive)
-  afterAll(() => live.dispose())
-
+describe('preparing a partition', () => {
   test('ignores the stored graph and plans an isolated record', async () => {
     const root = project()
     const recording = new TiaCore({ ...OPTIONS, root })
     await recording.prepare()
     await recording.commit([observation('a')], ['test/a.test.ts'])
 
-    const begun = await live.runPromise(
-      beginRun({
-        cacheDir: recording.cacheDir,
-        ignoredPrefixes: ['.tia'],
-        options: recording.options,
-        partitioned: true,
-        root,
-        snapshot: { baseline: null, fingerprint: 'partition' },
-      }),
-    )
-    expect(begun.plan.mode).toBe('record')
-    expect(begun.plan.baseline).toEqual({
+    const partition = new CoreRun({
+      ...OPTIONS,
+      root,
+      partition: { index: 1, total: 2 },
+    })
+    const partitionPlan = await partition.prepare()
+    expect(partitionPlan.mode).toBe('record')
+    expect(partitionPlan.baseline).toEqual({
       origin: 'none',
       reason: 'partitioned run records an isolated graph fragment',
       sha: null,

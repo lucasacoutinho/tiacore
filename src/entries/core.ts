@@ -1,4 +1,5 @@
-export { formatRunPlanDetails } from '../engine/explain.ts'
+export { formatRunPlanDetails } from '../native/engine.ts'
+export { resolveNativeCliPath } from '../native/binding.ts'
 export type {
   RunPlan,
   RunPlanBaseline,
@@ -9,10 +10,7 @@ export type {
   TiaRuntimeGraph,
   TiaRuntimeGraphPartition,
 } from '../core/runtime.ts'
-export { createImpactPlan, mergeImpactGraphs } from '../engine/plan/protocol.ts'
+export { createImpactPlan, mergeImpactGraphs } from '../native/protocol.ts'
 export * from './protocol.ts'
-export {
-  TiaCore,
-  type TiaCoreOptions,
-  type TiaObservation,
-} from '../engine/core.ts'
+export { TiaCore } from '../runners/shared/core.ts'
+export type { TiaCoreOptions, TiaObservation } from '../core/core-options.ts'

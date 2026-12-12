@@ -1,8 +1,7 @@
 import { describe, expect, test } from 'vitest'
 
-import { auditVerificationSelection } from '../../src/assurance/verify/selection.ts'
 import type { TiaRuntimeGraph } from '../../src/core/runtime.ts'
-import { exampleGraph, exampleSnapshot } from './support.ts'
+import { compareSnapshots, exampleGraph, exampleSnapshot } from './support.ts'
 
 // Two test files; b has per-test edges for one of its two tests only.
 function suite(): TiaRuntimeGraph {
@@ -53,7 +52,12 @@ function expected(
   selective.plan.mode = options.mode ?? 'replay'
   selective.plan.wholeTestFiles = options.whole ?? []
   selective.executedTestIds = options.executed ?? []
-  return auditVerificationSelection(selective, exampleSnapshot('full', suite()))
+  const { selection } = compareSnapshots(
+    selective,
+    exampleSnapshot('full', suite()),
+  )
+  if (selection === null) throw new Error('Expected a runtime selection audit')
+  return selection
 }
 
 describe('verification selection audit', () => {
@@ -114,5 +118,26 @@ describe('verification selection audit', () => {
       'src/a.ts',
       'src/b.ts',
     ])
+  })
+
+  test('baseline evidence preserves a changed source whose last dependency was removed', () => {
+    const post = suite()
+    post.edges['test/example.test.ts'] = ['test/example.test.ts']
+    post.testEdges['case'] = {
+      file: 'test/example.test.ts',
+      files: ['test/example.test.ts'],
+    }
+    const selective = exampleSnapshot('selective', post)
+    selective.baseline = {
+      edges: suite().edges,
+      testEdges: suite().testEdges,
+    }
+    selective.plan.changedFiles = ['src/example.ts', 'test/example.test.ts']
+    selective.executedTestIds = ['case']
+
+    const result = compareSnapshots(selective, exampleSnapshot('full', post))
+    expect(result.verified).toBe(true)
+    expect(result.selection?.expectedTestIds).toEqual(['case'])
+    expect(result.selection?.missedTestIds).toEqual([])
   })
 })

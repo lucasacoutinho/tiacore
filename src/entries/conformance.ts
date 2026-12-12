@@ -11,9 +11,9 @@ export {
 export {
   certifyAdapterReceipt,
   parseAdapterCertificationReceipt,
-} from '../assurance/certify/parse.ts'
+} from '../native/assurance.ts'
 export {
   executeAdapterCertification,
   type TiaExecutableCertificationOptions,
   type TiaExecutableScenario,
-} from '../assurance/certify/executable.ts'
+} from '../native/assurance.ts'

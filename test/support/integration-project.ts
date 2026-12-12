@@ -13,13 +13,12 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import * as Effect from 'effect/Effect'
-import * as Layer from 'effect/Layer'
-import * as NodeServices from '@effect/platform-node/NodeServices'
-
+import {
+  readRuntimeGraph,
+  commitRuntimeGraph,
+  purgeRuntimeGraph,
+} from '../../src/native/store.ts'
 import type { TiaRuntimeGraph } from '../../src/core/runtime.ts'
-import { GraphStore } from '../../src/engine/ports.ts'
-import { GraphStoreLive } from '../../src/engine/state/graph-store.ts'
 
 export const packageRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -491,21 +490,11 @@ export function resetExecutions(root: string): void {
   writeFileSync(join(root, 'executions.log'), '')
 }
 
-const storeLayer = Effect.provide(
-  GraphStoreLive.pipe(Layer.provide(NodeServices.layer)),
-)
-
 /** Reads the runtime graph stored in `directory`, or null. */
 export async function readGraphAt(
   directory: string,
 ): Promise<TiaRuntimeGraph | null> {
-  const { graph } = await Effect.runPromise(
-    Effect.gen(function* () {
-      const store = yield* GraphStore
-      return yield* store.read(directory)
-    }).pipe(storeLayer),
-  )
-  return graph
+  return readRuntimeGraph(directory).graph
 }
 
 /** Stores `graph` in `directory`, replacing whatever is there. */
@@ -513,30 +502,22 @@ export async function writeGraphAt(
   directory: string,
   graph: TiaRuntimeGraph,
 ): Promise<void> {
-  await Effect.runPromise(
-    Effect.gen(function* () {
-      const store = yield* GraphStore
-      const current = yield* store.read(directory)
-      yield* store.commit(directory, {
-        expected: current.graph,
-        expectedDigest: current.digest,
-        graph,
-      })
-    }).pipe(storeLayer),
-  )
+  purgeRuntimeGraph(directory)
+  const result = commitRuntimeGraph(directory, {
+    expected: null,
+    expectedDigest: null,
+    graph,
+  })
+  if (result.status === 'conflict')
+    throw new Error('fixture graph commit conflicted')
 }
 
 export async function readGraph(
   root: string,
   runner?: 'bun' | 'node',
 ): Promise<TiaRuntimeGraph> {
-  const { graph } = await Effect.runPromise(
-    Effect.gen(function* () {
-      const store = yield* GraphStore
-      return yield* store.read(
-        join(root, '.tia', ...(runner === undefined ? [] : [runner])),
-      )
-    }).pipe(storeLayer),
+  const graph = await readGraphAt(
+    join(root, '.tia', ...(runner === undefined ? [] : [runner])),
   )
   if (graph === null) throw new Error('expected a valid TIA runtime state')
   return graph

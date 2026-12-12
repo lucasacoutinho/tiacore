@@ -1,10 +1,9 @@
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { afterAll, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { tia } from '../../src/engine/artifacts/publisher.ts'
-import { disposeHost } from '../../src/host/runtime.ts'
+import { tia } from '../../src/entries/artifacts.ts'
 import { assertNoLeak } from '../support/leak.ts'
 import {
   graph,
@@ -16,9 +15,9 @@ import {
 // Publishing builds a zip, signs it and rewrites a manifest. A CI
 // agent that publishes after every run must not grow, in memory or on disk.
 
-afterAll(disposeHost)
-
 describe('artifact publishing', () => {
+  afterEach(() => vi.useRealTimers())
+
   test('publishing again retains nothing in memory and adds exactly one archive', async () => {
     const root = temporaryRoot('tiacore-publish-leak-')
     const cacheDir = join(root, '.tia/node')
@@ -38,19 +37,24 @@ describe('artifact publishing', () => {
       runner: 'node',
       signing: { keyId: 'leak-key', privateKey: privateKeyPem },
     })
-    await publisher.promote()
     const output = join(root, '.tia-artifacts')
-    let publishes = 1
-    const result = await assertNoLeak(
-      async () => {
-        publishes += 1
-        await publisher.promote()
-      },
-      { batches: 3, bytesPerOperation: 32_768, iterations: 15 },
-    )
+    const started = Date.now()
+    let publishes = 0
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const promote = async () => {
+      vi.setSystemTime(started + publishes)
+      publishes += 1
+      await publisher.promote()
+    }
+    await promote()
+    const result = await assertNoLeak(promote, {
+      batches: 3,
+      bytesPerOperation: 32_768,
+      iterations: 15,
+    })
     expect(result.bytesPerOperation).toBeLessThan(32_768)
-    // Every archive is kept, because the manifest's lineage names the earlier
-    // ones (a documented property of the sink); the manifest stays one file.
+    // Each signing time gives the archive a distinct digest, and all writes
+    // happen inside the retention grace window.
     const files = readdirSync(output)
     expect(files.filter((name) => name.endsWith('.zip'))).toHaveLength(
       publishes,

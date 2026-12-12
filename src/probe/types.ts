@@ -1,6 +1,5 @@
 // The worker-side coverage ledger's public shapes. Plain TypeScript: the probe
-// runs inside Vitest workers and browser mode, so it imports no Effect and no
-// Node built-ins.
+// runs inside Vitest workers and browser mode, so it has no Node built-in imports.
 
 /** One instrumented file as Istanbul keeps it in `__coverage__`. */
 export interface ProbeCoverageFile {

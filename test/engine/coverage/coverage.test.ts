@@ -12,29 +12,32 @@ import coverageLibrary from 'istanbul-lib-coverage'
 import type { FileCoverageData } from 'istanbul-lib-coverage'
 import { createInstrumenter } from 'istanbul-lib-instrument'
 import { afterEach, describe, expect, test } from 'vitest'
-import * as Effect from 'effect/Effect'
 
+import { GRAPH_SCHEMA_VERSION } from '../../../src/core/runtime.ts'
 import type { TiaRuntimeGraph } from '../../../src/core/runtime.ts'
-import { selectedCoverage } from '../../../src/engine/coverage/files.ts'
+import type {
+  TiaCoverageMap,
+  TiaCoverageRuntime,
+  TiaCoverageThresholds,
+} from '../../../src/core/coverage.ts'
+import {
+  evaluateCoverageThresholds,
+  mergeCoverage,
+} from '../../../src/native/engine.ts'
+import {
+  renderCoverageReports,
+  selectCoverage as selectedCoverage,
+  writeCoverageReports,
+} from '../../../src/runners/shared/coverage-report.ts'
 import {
   coverageMapId,
   coverageTemplate,
-  expandCoverageHits,
-} from '../../../src/engine/state/coverage.ts'
-import {
-  mergedGraphCoverage,
-  renderCoverageReports,
-  writeCoverageReports,
-} from '../../../src/engine/coverage/report.ts'
-import {
   CoverageTemplates,
   instrumentationHash,
-} from '../../../src/engine/coverage/templates.ts'
-import { coverageThresholdFailures } from '../../../src/engine/coverage/thresholds.ts'
-import type { TiaCoverageRuntime } from '../../../src/engine/coverage/types.ts'
+} from '../../../src/runners/shared/coverage-templates.ts'
+import { expandCoverageHits } from '../support/coverage.ts'
 import { installProbe } from '../../../src/probe/index.ts'
 import type { ProbeCoverageMap } from '../../../src/probe/types.ts'
-import { TiaIo } from '../../../src/wire/errors.ts'
 import { legacy } from '../../support/legacy.ts'
 
 const old = await legacy<{
@@ -328,6 +331,7 @@ describe('coverage thresholds', () => {
       coverageThresholdFailures(two, '/project', {
         lines: Number.NaN,
         statements: Number.POSITIVE_INFINITY,
+        'missing/**': { lines: Number.NEGATIVE_INFINITY },
       }),
     ).toEqual([])
   })
@@ -347,6 +351,20 @@ describe('coverage thresholds', () => {
     ])
   })
 })
+
+function coverageThresholdFailures(
+  coverage: ReturnType<typeof coverageLibrary.createCoverageMap>,
+  root: string,
+  thresholds: TiaCoverageThresholds | null,
+) {
+  return evaluateCoverageThresholds({
+    coverage: coverage.toJSON() as TiaCoverageMap,
+    root,
+    // Native JSON represents non-finite values as null. The threshold decoder ignores these metrics.
+    thresholds:
+      thresholds === null ? null : JSON.parse(JSON.stringify(thresholds)),
+  })
+}
 
 const roots: string[] = []
 afterEach(() => {
@@ -442,7 +460,7 @@ function recordGraph(
     edges: {},
     fingerprint: 'fp',
     results: {},
-    schema: 5,
+    schema: GRAPH_SCHEMA_VERSION,
     testCoverage,
     testEdges: {},
     updatedAt: '2026-01-01T00:00:00.000Z',
@@ -461,9 +479,9 @@ describe('coverage reports', () => {
   test('sums records per file and map before expanding the shared template', () => {
     const root = project(files)
     const graph = recordGraph(root, { one: [1], two: [1, -1], three: [0] })
-    const merged = mergedGraphCoverage(graph, root).fileCoverageFor(
-      join(root, 'src/a.js'),
-    )
+    const merged = coverageLibrary
+      .createCoverageMap(mergeCoverage({ graph, root }))
+      .fileCoverageFor(join(root, 'src/a.js'))
     expect(merged.toSummary().statements.pct).toBeGreaterThan(50)
     const [id] = Object.keys(graph.coverageMaps)
     const template = graph.coverageMaps[id ?? '']
@@ -477,7 +495,10 @@ describe('coverage reports', () => {
     const rootA = project(files)
     const rootB = project(files)
     const graphA = recordGraph(rootA, { one: [1], two: [1, -1] })
-    const graphB = recordGraph(rootB, { one: [1], two: [1, -1] })
+    const graphB = {
+      ...recordGraph(rootB, { one: [1], two: [1, -1] }),
+      schema: 5,
+    }
     const current = renderCoverageReports(graphA, rootA, options(rootA))
     const previous = old.writeCoverageReports(graphB, rootB, options(rootB))
     expect(current).toEqual(previous)
@@ -493,7 +514,7 @@ describe('coverage reports', () => {
     }
   })
 
-  test('throws for an unknown reporter, and the stage reports it as TiaIo', async () => {
+  test('throws for an unknown reporter, and the stage reports it as TiaIo', () => {
     const root = project(files)
     const graph = recordGraph(root, { one: [1] })
     const broken = runtime(root, {
@@ -502,14 +523,13 @@ describe('coverage reports', () => {
     expect(() => renderCoverageReports(graph, root, broken)).toThrow(
       'no-such-reporter',
     )
-    const failure = await Effect.runPromise(
-      Effect.flip(writeCoverageReports(graph, root, broken)),
+    expect(() => writeCoverageReports(graph, root, broken)).toThrow(
+      expect.objectContaining({
+        _tag: 'TiaIo',
+        message: expect.stringContaining('no-such-reporter'),
+      }),
     )
-    expect(failure).toBeInstanceOf(TiaIo)
-    expect(failure.message).toContain('no-such-reporter')
-    const ok = await Effect.runPromise(
-      writeCoverageReports(graph, root, runtime(root)),
-    )
+    const ok = writeCoverageReports(graph, root, runtime(root))
     expect(ok.files).toBe(1)
   })
 })

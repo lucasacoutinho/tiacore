@@ -1,0 +1,11 @@
+[package]
+name = "tiacore-scalar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Zero-dependency scalar decision kernels for tiacore, formally verified with Anneal"
+
+[lints]
+workspace = true

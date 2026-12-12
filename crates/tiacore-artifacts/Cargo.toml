@@ -1,0 +1,32 @@
+[package]
+name = "tiacore-artifacts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Portable graph artifacts, publishing, and trusted restore for tiacore"
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "2.2", features = ["pem", "pkcs8"] }
+globset = "0.4"
+indexmap = "2"
+pkcs8 = { version = "0.10", features = ["pem"] }
+ryu-js = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+tempfile = "3"
+tiacore-core = { path = "../tiacore-core" }
+tiacore-scalar = { path = "../tiacore-scalar" }
+tiacore-wire = { path = "../tiacore-wire" }
+ureq = { version = "3.5", default-features = false, features = [
+  "rustls",
+  "gzip",
+] }
+url = "2"
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
+
+[lints]
+workspace = true

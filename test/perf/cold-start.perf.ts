@@ -13,10 +13,7 @@ const ROUNDS = 7
 
 /**
  * Budget against 1.x for each paired run: a phase may take twice as long as in
- * 1.x plus a little for timer noise. Effect's first use costs more than 1.x's
- * synchronous calls (measured 1.2x to 1.6x for prepare and 1.0x to 1.4x for
- * commit on a git project of 40 test files); the budget catches a stage that
- * regresses far beyond that.
+ * 1.x plus a little for timer noise.
  */
 const BUDGET = { commit: 2, prepare: 2, slackMs: 10 }
 
@@ -25,7 +22,7 @@ afterAll(removeColdTemplate)
 
 test('cold prepare and commit stay within the budget of 1.x', () => {
   // Each round runs both versions back to back, alternating which goes first,
-  // so a load spike hits both sides of one pair. A pair passes when 2.0 is
+  // so a load spike hits both sides of one pair. A pair passes when 3.0 is
   // within the budget of that round's 1.x; the median pair decides.
   const margin = { commit: [] as number[], prepare: [] as number[] }
   for (let round = 0; round < ROUNDS; round += 1) {

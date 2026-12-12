@@ -1,0 +1,41 @@
+{
+  "name": "@lucasacoutinho/tiacore-linux-arm64-gnu",
+  "version": "3.0.0",
+  "description": "Native tiacore addon and CLI for linux-arm64-gnu",
+  "homepage": "https://github.com/lucasacoutinho/tiacore#readme",
+  "bugs": {
+    "url": "https://github.com/lucasacoutinho/tiacore/issues"
+  },
+  "license": "Apache-2.0",
+  "author": "Lucas Coutinho",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lucasacoutinho/tiacore.git"
+  },
+  "files": [
+    "NOTICE",
+    "index.linux-arm64-gnu.node",
+    "bin/tiacore"
+  ],
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "main": "index.linux-arm64-gnu.node",
+  "exports": {
+    ".": "./index.linux-arm64-gnu.node",
+    "./bin": "./bin/tiacore",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": "^22.12.0 || >=24.0.0"
+  }
+}

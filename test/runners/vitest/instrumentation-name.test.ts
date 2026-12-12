@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 
 import { DEFAULT_EXCLUDE, DEFAULT_INCLUDE } from '../../../src/core/defaults.ts'
-import { globMatcher } from '../../../src/engine/glob.ts'
+import { globMatcher } from '../../../src/native/engine.ts'
 import { instrumentationName } from '../../../src/runners/vitest/plugin.ts'
 
 const include = globMatcher(DEFAULT_INCLUDE)

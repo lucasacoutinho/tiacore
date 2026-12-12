@@ -3,12 +3,15 @@
 // any attempt touched: an attempt that failed through a branch the passing
 // attempt skipped still names a file whose change can change the outcome.
 
-import { byCodeUnit } from '../core/canonical.ts'
 import type {
   ProbeCounterMap,
   ProbeCounters,
   ProbeTestWindow,
 } from './types.ts'
+
+function compareKeys(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
+}
 
 function sumCounts(
   left: Readonly<Record<string, number>>,
@@ -62,6 +65,6 @@ export function mergeTestWindows(
   }
   return {
     coverage,
-    files: [...new Set([...previous.files, ...next.files])].sort(byCodeUnit),
+    files: [...new Set([...previous.files, ...next.files])].sort(compareKeys),
   }
 }

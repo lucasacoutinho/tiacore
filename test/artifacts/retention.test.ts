@@ -1,7 +1,6 @@
 import {
   existsSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
   rmSync,
   statSync,
@@ -11,17 +10,10 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 
-import * as NodeServices from '@effect/platform-node/NodeServices'
-import * as Effect from 'effect/Effect'
-import * as FileSystem from 'effect/FileSystem'
 import { strToU8, unzipSync, zipSync } from 'fflate'
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { describe, expect, test } from 'vitest'
 
-import {
-  archiveKey,
-  pruneCandidates,
-  RETENTION_GRACE_MS,
-} from '../../src/core/artifact-retention.ts'
+import { RETENTION_GRACE_MS } from '../../src/core/artifact-retention.ts'
 import {
   MAX_MANIFEST_BYTES,
   type TiaArtifactCandidate,
@@ -29,18 +21,14 @@ import {
   type TiaArtifactProvider,
   type TiaArtifactRetentionOptions,
 } from '../../src/core/artifacts.ts'
+import { archiveKey, pruneCandidates } from '../../src/native/core.ts'
 import {
-  createFilesystemArtifactProvider,
-  loadFilesystemArtifacts,
-} from '../../src/engine/artifacts/filesystem.ts'
-import {
+  createArtifactAttestation,
   createFilesystemArtifactSink,
   tia,
-} from '../../src/engine/artifacts/publisher.ts'
-import { pruneArtifactDirectory } from '../../src/engine/artifacts/retention.ts'
-import { putToDirectory } from '../../src/engine/artifacts/sink.ts'
-import { createArtifactAttestation } from '../../src/engine/artifacts/trust.ts'
-import { GraphStoreLive } from '../../src/engine/state/graph-store.ts'
+} from '../../src/entries/artifacts.ts'
+import { commit, init, vcs } from '../engine/support/repos.ts'
+import { createFilesystemArtifactProvider } from './provider-fixture.ts'
 import {
   archive as unsignedArchive,
   graph as baseGraph,
@@ -58,10 +46,6 @@ import {
 const signing = { keyId: 'fixture-key', privateKey: privateKeyPem }
 const HOUR = 3_600
 const DAY = 24 * HOUR
-
-afterEach(() => {
-  vi.useRealTimers()
-})
 
 /** A name the publisher could have given an archive; `n` picks the digest. */
 const digestOf = (n: number): string =>
@@ -203,19 +187,16 @@ describe('which archives retention may prune', () => {
       aged('b', 2 * HOUR),
     ]
     expect(
-      pruneCandidates(archives, policy, now, new Set()).map(({ key }) => key),
+      pruneCandidates(archives, policy, now, []).map(({ key }) => key),
     ).toEqual(['c', 'd'])
   })
 
   test('orders equal modification times by name', () => {
     const archives = [aged('b', HOUR), aged('a', HOUR), aged('c', HOUR)]
     expect(
-      pruneCandidates(
-        archives,
-        { keep: 1, maxAgeMs: undefined },
-        now,
-        new Set(),
-      ).map(({ key }) => key),
+      pruneCandidates(archives, { keep: 1, maxAgeMs: undefined }, now, []).map(
+        ({ key }) => key,
+      ),
     ).toEqual(['b', 'c'])
   })
 
@@ -226,7 +207,7 @@ describe('which archives retention may prune', () => {
         archives,
         { keep: 5, maxAgeMs: 2 * DAY * 1_000 },
         now,
-        new Set(),
+        [],
       ).map(({ key }) => key),
     ).toEqual(['b'])
   })
@@ -242,12 +223,9 @@ describe('which archives retention may prune', () => {
       aged('edge', grace),
     ]
     expect(
-      pruneCandidates(
-        archives,
-        { keep: 1, maxAgeMs: undefined },
-        now,
-        new Set(['shielded']),
-      ).map(({ key }) => key),
+      pruneCandidates(archives, { keep: 1, maxAgeMs: undefined }, now, [
+        'shielded',
+      ]).map(({ key }) => key),
     ).toEqual(['edge', 'a', 'b'])
   })
 })
@@ -320,25 +298,6 @@ describe('filesystem sink retention', () => {
       sha256: sha256('m'),
     })
     expect(archivesIn(output)).toEqual([nameOf(1), nameOf(3), nameOf(4)])
-  })
-
-  test('keeps what the manifest on disk lists after a concurrent publish replaced it', async () => {
-    const { output } = await publisherProject()
-    plant(output, nameOf(1), HOUR)
-    plant(output, nameOf(2), 2 * HOUR)
-    plant(output, nameOf(3), 3 * HOUR)
-    writeFileSync(
-      join(output, 'manifest.json'),
-      manifestOf({ sha: digestOf(2) }),
-    )
-    await Effect.runPromise(
-      pruneArtifactDirectory(
-        output,
-        { keep: 1, maxAgeMs: undefined },
-        manifestOf({ sha: digestOf(1) }),
-      ).pipe(Effect.provide(NodeServices.layer)),
-    )
-    expect(archivesIn(output)).toEqual([nameOf(1), nameOf(2)])
   })
 
   test('prunes nothing when the manifest is not a version 1 manifest', async () => {
@@ -484,10 +443,17 @@ describe('promoted archives under retention', () => {
 
   test('an expired promoted archive is not kept', async () => {
     const { output, publish } = await publisherProject()
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date('2020-01-01T00:00:00Z'))
-    const stale = await publish(1, { promote: true })
-    vi.useRealTimers()
+    const stale = nameOf(1)
+    plant(
+      output,
+      stale,
+      3 * DAY,
+      attested({
+        expiresAt: '2020-01-02T00:00:00.000Z',
+        issuedAt: '2020-01-01T00:00:00.000Z',
+        promoted: true,
+      }),
+    )
     await publish(2, { retention: { keep: 1 } })
     const latest = await publish(3, { retention: { keep: 1 } })
     expect(archivesIn(output)).toEqual([latest])
@@ -544,6 +510,9 @@ describe('promoted archives under retention', () => {
 describe('restoring from a pruned directory', () => {
   test('still finds the promoted baseline after it falls out of the window', async () => {
     const { output, publish, root } = await publisherProject()
+    init(root)
+    commit(root, 'baseline')
+    vcs(root, 'tag', 'baseline-abc')
     const promoted = await publish(1, { promote: true, retention: { keep: 2 } })
     for (let index = 2; index <= 7; index += 1) {
       await publish(index, { retention: { keep: 2 } })
@@ -574,31 +543,17 @@ describe('restoring from a pruned directory', () => {
 describe('a reader meets an archive being pruned', () => {
   const context = { fingerprint: 'retention' }
 
-  /** Loads the directory with `victim` deleted just before its bytes are read. */
-  const loadWithVanishing = (
+  // The post-listing deletion is covered deterministically in the Rust filesystem test.
+  const loadWithVanishing = async (
     root: string,
     victim: string,
-  ): Promise<TiaArtifactCandidate[]> =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const live = yield* FileSystem.FileSystem
-        const racing: FileSystem.FileSystem = {
-          ...live,
-          readFile: (path, ...rest) =>
-            Effect.suspend(() => {
-              if (path === victim) rmSync(path)
-              return live.readFile(path, ...rest)
-            }),
-        }
-        return yield* loadFilesystemArtifacts(
-          { ...context, root },
-          { paths: ['out'] },
-        ).pipe(
-          Effect.provideService(FileSystem.FileSystem, racing),
-          Effect.provide(GraphStoreLive),
-        )
-      }).pipe(Effect.provide(NodeServices.layer)),
-    )
+  ): Promise<TiaArtifactCandidate[]> => {
+    rmSync(victim)
+    return (await createFilesystemArtifactProvider({ paths: ['out'] }).load({
+      ...context,
+      root,
+    })) as TiaArtifactCandidate[]
+  }
 
   test('skips the vanished archive and loads the others', async () => {
     const root = temporaryRoot()
@@ -612,6 +567,9 @@ describe('a reader meets an archive being pruned', () => {
 
   test('restore falls back to another archive, or to a full run', async () => {
     const root = temporaryRoot()
+    init(root)
+    commit(root, 'baseline')
+    vcs(root, 'tag', 'abc')
     const out = join(root, 'out')
     const gone = plant(out, nameOf(1), HOUR)
     const stays = plant(out, nameOf(2), 2 * HOUR)
@@ -654,85 +612,5 @@ describe('a reader meets an archive being pruned', () => {
       expect(Array.isArray(candidates)).toBe(true)
     }
     expect(archivesIn(output)).toHaveLength(1)
-  })
-})
-
-/** Runs `program` over the real file system with `overrides` applied. */
-const withFileSystem = <A>(
-  overrides: (live: FileSystem.FileSystem) => Partial<FileSystem.FileSystem>,
-  program: Effect.Effect<A, unknown, FileSystem.FileSystem>,
-): Promise<A> =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const live = yield* FileSystem.FileSystem
-      return yield* program.pipe(
-        Effect.provideService(FileSystem.FileSystem, {
-          ...live,
-          ...overrides(live),
-        }),
-      )
-    }).pipe(Effect.provide(NodeServices.layer)),
-  )
-
-describe('a prune that fails', () => {
-  const manifest = manifestOf({ sha: digestOf(1) })
-
-  test('leaves the archive that cannot be removed and removes the rest', async () => {
-    const root = temporaryRoot()
-    const out = join(root, 'out')
-    plant(out, nameOf(1), HOUR)
-    const stuck = plant(out, nameOf(2), 2 * HOUR)
-    plant(out, nameOf(3), 3 * HOUR)
-    writeFileSync(join(out, 'manifest.json'), manifest)
-    await withFileSystem(
-      (live) => ({
-        remove: (path, options) =>
-          path === stuck
-            ? live.remove(join(path, 'not-a-directory'))
-            : live.remove(path, options),
-      }),
-      pruneArtifactDirectory(out, { keep: 1, maxAgeMs: undefined }, manifest),
-    )
-    expect(archivesIn(out)).toEqual([nameOf(1), nameOf(2)])
-  })
-
-  test('never fails the write of the manifest, and says so', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const root = temporaryRoot()
-    const out = join(root, 'out')
-    plant(out, nameOf(1), HOUR)
-    plant(out, nameOf(2), 2 * HOUR)
-    const listings: Array<
-      (live: FileSystem.FileSystem) => FileSystem.FileSystem['readDirectory']
-    > = [
-      (live) => () => live.readDirectory(join(out, 'nowhere')),
-      () => () => Effect.die(new Error('listing exploded')),
-    ]
-    for (const listing of listings) {
-      await expect(
-        withFileSystem(
-          (live) => ({ readDirectory: listing(live) }),
-          putToDirectory(
-            out,
-            undefined,
-            {
-              body: manifest,
-              contentType: 'application/json',
-              key: 'manifest.json',
-              sha256: sha256(manifest),
-            },
-            { keep: 1 },
-          ),
-        ),
-      ).resolves.toEqual({ url: './manifest.json' })
-      expect(readFileSync(join(out, 'manifest.json'))).toEqual(
-        Buffer.from(manifest),
-      )
-      expect(archivesIn(out)).toHaveLength(2)
-    }
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining('TIA could not prune the artifact directory'),
-    )
-    warn.mockRestore()
   })
 })

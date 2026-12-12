@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { createImpactPlan } from '../../src/engine/plan/protocol.ts'
+import { createImpactPlan } from '../../src/entries/core.ts'
 import { legacy } from '../support/legacy.ts'
 import { scaleGraph } from '../support/scale-graph.ts'
 import { median } from '../support/stats.ts'
@@ -37,7 +37,7 @@ test(
     }
     expect(
       median(ratios),
-      `2.0 / 1.x planning time per round: ${ratios.map((ratio) => ratio.toFixed(2)).join(', ')}`,
+      `3.0 / 1.x planning time per round: ${ratios.map((ratio) => ratio.toFixed(2)).join(', ')}`,
     ).toBeLessThan(1.5)
   },
 )

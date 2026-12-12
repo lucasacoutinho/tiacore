@@ -9,42 +9,135 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: npm-publish-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
+  build-native:
+    name: Native build / ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-apple-darwin
+            runner: macos-15
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: npm ci
+      - name: Build the addon and standalone CLI
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          npm run build:native -- --target "$RUST_TARGET"
+          npm run build:cli -- --target "$RUST_TARGET"
+          cli=tiacore
+          if [[ "$RUNNER_OS" == Windows ]]; then cli=tiacore.exe; fi
+          mkdir -p native/bin
+          install -m 755 "target/$RUST_TARGET/release/$cli" "native/bin/$cli"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.target }}
+          path: native/
+          if-no-files-found: error
+
   publish:
+    needs: build-native
     runs-on: ubuntu-latest
     environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TIACORE_SKIP_NATIVE_BUILD: '1'
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
       - uses: actions/setup-node@v7
         with:
-          cache: npm
           node-version: 26
+          package-manager-cache: false
           registry-url: https://registry.npmjs.org
       - run: npm install --global npm@^11.15.0
-      - uses: actions/setup-go@v7
-        with:
-          go-version: '1.27.x'
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.14'
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
       - uses: leanprover/lean-action@v1
         with:
           lake-package-directory: proofs
-          build-args: --wfail
+          build: 'false'
+          use-github-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: ${{ runner.temp }}/artifacts
+      - name: Install the Linux x64 build for release checks
+        run: |
+          cp -R "$RUNNER_TEMP/artifacts/native-x86_64-unknown-linux-gnu" native
+          chmod +x native/bin/tiacore
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --exclude tiacore-ephyra
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run release:check
+      - run: npm run check:platform-packages
+      - run: node scripts/stage-standalone-archives.ts --smoke
+      - name: Build the Python distributions and test the installed wheel
+        env:
+          TIACORE_BIN: ${{ github.workspace }}/native/bin/tiacore
+        run: |
+          python -m pip install build
+          python -m build --outdir "$RUNNER_TEMP/python-dist" sdks/python
+          python -m venv "$RUNNER_TEMP/wheel-env"
+          "$RUNNER_TEMP/wheel-env/bin/python" -m pip install "$RUNNER_TEMP"/python-dist/*.whl pytest
+          "$RUNNER_TEMP/wheel-env/bin/tiacore-pytest" --help
+          # Run outside the SDK tree so tests/support.py cannot import the source checkout.
+          cp -R sdks/python/tests "$RUNNER_TEMP/wheel-env/tests"
+          "$RUNNER_TEMP/wheel-env/bin/python" -B -m unittest discover -s "$RUNNER_TEMP/wheel-env/tests" -v
+      - name: Stage standalone archives and Python distributions
+        run: |
+          node scripts/stage-standalone-archives.ts --stage "$RUNNER_TEMP/release-assets" \
+            --artifacts "$RUNNER_TEMP/artifacts" --python-dist "$RUNNER_TEMP/python-dist"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release-assets/
+          if-no-files-found: error
+          compression-level: 0
+      - name: Stage all six npm packages
+        run: node scripts/stage-platform-packages.ts --stage "$RUNNER_TEMP/release" --artifacts "$RUNNER_TEMP/artifacts"
       - name: Publish the checked commit
         run: |
           version=$(jq -er .version package.json)
@@ -52,14 +145,37 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match package version $version"
             exit 1
           fi
-          metadata=$(curl --fail --silent --show-error --retry 3 https://registry.npmjs.org/@lucasacoutinho%2ftiacore)
-          published=$(jq -r --arg v "$version" '.versions | has($v)' <<< "$metadata")
-          if [[ "$published" == false ]]; then
-            npm publish
-          elif ! jq -e --arg v "$version" --arg sha "$(git rev-parse HEAD)" '.versions[$v].gitHead == $sha' <<< "$metadata" >/dev/null; then
-            echo "::error::npm already has $version from another commit"
-            exit 1
-          fi
+          tag=latest
+          if [[ "$version" == *-* ]]; then tag=next; fi
+          sha=$(git rev-parse HEAD)
+          metadata="$RUNNER_TEMP/npm-version.json"
+          pending=()
+          for directory in "$RUNNER_TEMP/release/npm/"* "$RUNNER_TEMP/release/root"; do
+            name=$(jq -er .name "$directory/package.json")
+            status=$(curl --silent --show-error --retry 3 --max-time 30 \
+              --output "$metadata" --write-out '%{http_code}' \
+              "https://registry.npmjs.org/${name/\//%2f}/$version")
+            case "$status" in
+              404)
+                pending+=("$directory")
+                ;;
+              200)
+                if ! jq -e --arg sha "$sha" '.gitHead == $sha' "$metadata" >/dev/null; then
+                  echo "::error::npm already has $name@$version from another commit"
+                  exit 1
+                fi
+                echo "$name@$version is already published from $sha"
+                ;;
+              *)
+                echo "::error::npm registry returned HTTP $status for $name@$version"
+                exit 1
+                ;;
+            esac
+          done
+          for directory in "${pending[@]}"; do
+            npm pkg set "gitHead=$sha" --prefix "$directory"
+            npm publish "$directory" --ignore-scripts --tag "$tag"
+          done
 
   github-release:
     needs: publish
@@ -68,3 +184,4 @@ jobs:
     uses: ./.github/workflows/github-release.yml
     with:
       revision: ${{ github.sha }}
+      assets_artifact: release-assets

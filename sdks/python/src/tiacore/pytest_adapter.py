@@ -1,56 +1,31 @@
+"""Plan and run pytest suites using the native tiacore protocol."""
+
 from __future__ import annotations
 
-import ast
 import hashlib
-import json
 import os
 import subprocess
 import sys
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Mapping, Sequence
 
-from .protocol import (
-    PROTOCOL_VERSION,
-    create_impact_plan,
-    sorted_utf16,
-    utf16_key,
-)
-from .verification import (
-    junit_report,
-    runner_name,
-    suite_outcomes,
-    verification_target,
-    write_snapshot,
-)
+from ._io import atomic_write, json_bytes, read_json
+from .git_changes import detect_changes
+from .native import PROTOCOL_VERSION, NativeError, NativeProtocol
+from .tracer import StaticImports, project_files, project_path
+from .verification import junit_report, runner_name, suite_outcomes, verification_target, write_snapshot
 
-# Files whose change can alter how pytest runs or which packages it imports.
 CONFIGURATION_INVALIDATORS = (
-    "pyproject.toml",
-    "pytest.ini",
-    "setup.cfg",
-    "tox.ini",
-    "uv.lock",
-    "requirements*.txt",
-    "poetry.lock",
-    "pdm.lock",
-    "Pipfile",
-    "Pipfile.lock",
-    "pylock.toml",
-    "pylock.*.toml",
+    "pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini", "uv.lock",
+    "requirements*.txt", "poetry.lock", "pdm.lock", "Pipfile", "Pipfile.lock",
+    "pylock.toml", "pylock.*.toml",
 )
 
-EXCLUDED_DIRECTORIES = {
-    ".git",
-    ".mypy_cache",
-    ".pytest_cache",
-    ".ruff_cache",
-    ".tia",
-    ".venv",
-    "__pycache__",
-    "build",
-    "dist",
-}
+TRACING_ENV = "_TIACORE_PYTEST_TRACE"
+PYTHON_FINGERPRINT = f"python-{sys.version_info.major}.{sys.version_info.minor}-pytest"
 
 
 @dataclass(frozen=True)
@@ -58,19 +33,17 @@ class TiaPytestOptions:
     root: str = "."
     test_roots: tuple[str, ...] = ("tests",)
     project: str = "pytest"
-    changes: tuple[str, ...] = ()
-    environment_fingerprint: str = (
-        f"python-{sys.version_info.major}.{sys.version_info.minor}-pytest"
-    )
-    graph_path: str = ".tia/pytest/graph.json"
-    command: tuple[str, ...] = field(
-        default_factory=lambda: (sys.executable, "-m", "pytest")
-    )
+    changes: tuple[str, ...] | None = None
+    environment_fingerprint: str = PYTHON_FINGERPRINT
+    graph_path: str | None = None
+    cache_dir: str = ".tia/pytest"
+    command: tuple[str, ...] = field(default_factory=lambda: (sys.executable, "-m", "pytest"))
     command_arguments: tuple[str, ...] = ("-q",)
     environment: Mapping[str, str] = field(default_factory=dict)
     force_full: bool = False
     ignore_changes: tuple[str, ...] = ()
     on_unknown_change: str = "full"
+    tiacore_binary: str | None = None
 
 
 @dataclass(frozen=True)
@@ -80,362 +53,272 @@ class TiaPytestResult:
     success: bool
 
 
-def _inside_root(root: Path, path: Path) -> Path | None:
-    """Return the resolved path when it stays inside root and is not excluded."""
-    try:
-        lexical = path.relative_to(root)
-        resolved = path.resolve()
-        relative = resolved.relative_to(root)
-    except (ValueError, OSError, RuntimeError):
-        return None
-    if any(
-        part in EXCLUDED_DIRECTORIES
-        for part in (*lexical.parts, *relative.parts)
-    ):
-        return None
-    return resolved
-
-
-def _relative(root: Path, path: Path) -> str:
-    return path.relative_to(root).as_posix()
-
-
 def fresh_requested(value: str | None) -> bool:
-    """Parse TIA_FRESH: 1, true, yes or on in any case."""
     return value is not None and value.lower() in {"1", "true", "yes", "on"}
 
 
-def _python_files(root: Path) -> list[Path]:
-    found = {
-        resolved
-        for path in root.rglob("*.py")
-        if (resolved := _inside_root(root, path)) is not None
-    }
-    return sorted(found)
+def _graph_path(root: Path, options: TiaPytestOptions) -> Path:
+    return (root / (options.graph_path or Path(options.cache_dir) / "graph.json")).resolve()
 
 
-def _variants(root: Path, path: Path) -> list[tuple[str, ...]]:
-    relative = path.relative_to(root)
-    variants = [relative.with_suffix("").parts]
-    if relative.parts and relative.parts[0] == "src":
-        variants.append(Path(*relative.parts[1:]).with_suffix("").parts)
-    return [parts for parts in variants if parts]
+def _excluded(root: Path, options: TiaPytestOptions, graph: Path) -> tuple[Path, ...]:
+    paths = [graph, graph.with_suffix(".state.json")]
+    cache = (root / options.cache_dir).resolve()
+    if cache != root:
+        paths.append(cache)
+    return tuple(paths)
 
 
-def _module_names(root: Path, path: Path) -> set[str]:
-    names: set[str] = set()
-    for parts in _variants(root, path):
-        dotted = list(parts)
-        if dotted[-1] == "__init__":
-            dotted.pop()
-        if dotted:
-            names.add(".".join(dotted))
-    return names
-
-
-def _module_index(root: Path) -> dict[str, Path]:
-    modules: dict[str, Path] = {}
-    for path in _python_files(root):
-        for name in _module_names(root, path):
-            modules.setdefault(name, path)
-    return modules
-
-
-def _imported_modules(root: Path, path: Path) -> set[str]:
-    try:
-        tree = ast.parse(path.read_bytes(), filename=str(path))
-    except (OSError, SyntaxError, ValueError, RecursionError):
-        return set()
-    packages = [parts[:-1] for parts in _variants(root, path)]
-    modules: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            modules.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level == 0:
-                bases: list[tuple[str, ...]] = [()]
-            else:
-                bases = [
-                    package[: len(package) - (node.level - 1)]
-                    for package in packages
-                    if node.level - 1 <= len(package)
-                ]
-            tail = tuple(node.module.split(".")) if node.module else ()
-            for base in bases:
-                prefix = (*base, *tail)
-                if prefix:
-                    modules.add(".".join(prefix))
-                modules.update(
-                    ".".join((*prefix, alias.name))
-                    for alias in node.names
-                    if alias.name != "*"
-                )
-    return modules
-
-
-def _module_files(module: str, modules: Mapping[str, Path]) -> list[Path]:
-    """Return the project files Python runs to import a dotted module.
-
-    Importing ``a.b.c`` runs ``a/__init__.py`` and ``a/b/__init__.py`` before
-    the module itself, so every prefix that names a project file counts.
-    """
-    parts = module.split(".")
+def _catalog(files: Sequence[str], project: str) -> list[dict[str, str]]:
     return [
-        path
-        for end in range(1, len(parts) + 1)
-        if (path := modules.get(".".join(parts[:end]))) is not None
+        {"adapter": "pytest", "file": file, "id": f"pytest:{project}:{file}", "project": project}
+        for file in sorted(set(files))
     ]
 
 
-def _conftests(root: Path, test_file: Path) -> list[Path]:
-    """Return the conftest.py files pytest loads for a test file."""
-    found: list[Path] = []
-    parent = test_file.parent
-    while parent == root or root in parent.parents:
-        conftest = _inside_root(root, parent / "conftest.py")
-        if conftest is not None and conftest.is_file():
-            found.append(conftest)
-        if parent == root:
-            break
-        parent = parent.parent
-    return found
-
-
-def _package_inits(root: Path, path: Path) -> list[Path]:
-    """Return the __init__.py files of the packages that contain path.
-
-    pytest imports a test file or conftest.py inside a package under its
-    package name, which runs the __init__.py of every enclosing package.
-    """
-    found: list[Path] = []
-    parent = path.parent
-    while parent == root or root in parent.parents:
-        init = _inside_root(root, parent / "__init__.py")
-        if init is None or not init.is_file():
-            break
-        found.append(init)
-        if parent == root:
-            break
-        parent = parent.parent
-    return found
-
-
-def _dependencies(
-    root: Path,
-    test_file: Path,
-    modules: Mapping[str, Path] | None = None,
-    imports: dict[Path, set[str]] | None = None,
-) -> list[str]:
-    """Return the project files in the static import closure of a test file.
-
-    ``imports`` caches each file's imported modules. Share one cache only
-    across the test files of a single graph build: files can change between
-    builds.
-    """
-    if modules is None:
-        modules = _module_index(root)
-    if imports is None:
-        imports = {}
-    entries = [test_file, *_conftests(root, test_file)]
-    pending = [
-        *entries,
-        *(init for entry in entries for init in _package_inits(root, entry)),
-    ]
-    visited: set[Path] = set()
-    while pending:
-        path = pending.pop()
-        if path in visited:
-            continue
-        visited.add(path)
-        if path not in imports:
-            imports[path] = _imported_modules(root, path)
-        for module in imports[path]:
-            pending.extend(_module_files(module, modules))
-    return sorted_utf16(_relative(root, path) for path in visited)
-
-
-def discover_pytest_suites(options: TiaPytestOptions) -> list[dict[str, Any]]:
+def discover_pytest_suites(options: TiaPytestOptions) -> list[dict[str, str]]:
     root = Path(options.root).resolve()
-    files: set[Path] = set()
+    excluded = _excluded(root, options, _graph_path(root, options))
+    files = set()
     for test_root in options.test_roots:
         directory = (root / test_root).resolve()
-        if root != directory and root not in directory.parents:
+        if not directory.is_relative_to(root):
             raise ValueError(f"pytest test root escapes project: {test_root}")
         if not directory.is_dir():
             continue
-        for pattern in ("test_*.py", "*_test.py"):
-            for path in directory.rglob(pattern):
-                resolved = _inside_root(root, path)
-                if resolved is not None:
-                    files.add(resolved)
-    return [
-        {
-            "adapter": "pytest",
-            "file": _relative(root, path),
-            "id": f"pytest:{options.project}:{_relative(root, path)}",
-            "project": options.project,
-        }
-        for path in sorted(files, key=lambda item: utf16_key(_relative(root, item)))
-    ]
+        for file in project_files(directory, excluded):
+            if not (file.match("test_*.py") or file.match("*_test.py")) or not file.is_file():
+                continue
+            path = project_path(root, file, excluded)
+            if path is not None:
+                files.add(path.relative_to(root).as_posix())
+    return _catalog(list(files), options.project)
 
 
-def pytest_catalog_fingerprint(
+def pytest_catalog_fingerprint(root: Path, suites: Sequence[Mapping[str, Any]]) -> str:
+    """Hash the catalog so it can be reused in another checkout of the project."""
+    catalog = [(suite["id"], suite["file"], suite["adapter"], suite["project"]) for suite in suites]
+    return hashlib.sha256(json_bytes(sorted(catalog))).hexdigest()
+
+
+def _fingerprint(
     root: Path,
-    suites: Sequence[dict[str, Any]],
+    suites: Sequence[Mapping[str, Any]],
+    scope: Sequence[str],
+    environment: Mapping[str, str],
 ) -> str:
-    digest = hashlib.sha256()
-    digest.update(
-        json.dumps(
-            sorted(suites, key=lambda suite: utf16_key(suite["id"])),
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode()
-    )
-    for config in ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"):
-        path = root / config
-        if path.is_file():
-            digest.update(config.encode())
-            digest.update(path.read_bytes())
-    return digest.hexdigest()
+    return hashlib.sha256(json_bytes([
+        pytest_catalog_fingerprint(root, suites), scope,
+        environment.get("PYTEST_ADDOPTS"), environment.get("PYTEST_PLUGINS"),
+    ])).hexdigest()
 
 
-def create_pytest_graph(
+def _graph(
     options: TiaPytestOptions,
-    suites: Sequence[dict[str, Any]],
+    suites: Sequence[Mapping[str, Any]],
+    fingerprint: str,
+    excluded: tuple[Path, ...],
+    runtime: Mapping[str, set[str]],
+    complete: bool,
 ) -> dict[str, Any]:
-    root = Path(options.root).resolve()
-    modules = _module_index(root)
-    imports: dict[Path, set[str]] = {}
+    static = StaticImports(Path(options.root).resolve(), excluded)
     observations = []
     for suite in suites:
-        for source in _dependencies(root, root / suite["file"], modules, imports):
+        file = suite["file"]
+        sources = static.dependencies(file, runtime)
+        executed = {dependency for source in sources for dependency in runtime.get(source, ())}
+        for source in sources:
+            kind, confidence = "import", "exact"
+            if source == file:
+                kind = "configuration"
+            elif source in executed:
+                kind, confidence = "executed", "observed"
             observations.append(
-                {
-                    "confidence": "exact",
-                    "kind": (
-                        "configuration"
-                        if source == suite["file"]
-                        else "import"
-                    ),
-                    "source": source,
-                    "suiteId": suite["id"],
-                }
+                {"confidence": confidence, "kind": kind, "source": source, "suiteId": suite["id"]}
             )
     return {
-        "complete": True,
+        "complete": complete,
         "environmentFingerprint": options.environment_fingerprint,
-        "fingerprint": pytest_catalog_fingerprint(root, suites),
+        "fingerprint": fingerprint,
         "invalidators": [
-            {
-                "pattern": pattern,
-                "reason": "Python test configuration changed",
-            }
+            {"pattern": pattern, "reason": "Python test configuration changed"}
             for pattern in CONFIGURATION_INVALIDATORS
         ],
-        "knownSources": [],
-        "observations": sorted(
-            observations,
-            key=lambda item: (
-                utf16_key(item["suiteId"]),
-                utf16_key(item["source"]),
-                item["kind"],
-            ),
-        ),
+        "observations": observations,
         "protocolVersion": PROTOCOL_VERSION,
         "suites": list(suites),
     }
 
 
-def _read_graph(path: Path) -> dict[str, Any] | None:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return None
-    return value if isinstance(value, dict) else None
-
-
-def _write_graph(path: Path, graph: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(
-        f"{json.dumps(graph, indent=2, sort_keys=True)}\n",
-        encoding="utf-8",
+def create_pytest_graph(
+    options: TiaPytestOptions, suites: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    root = Path(options.root).resolve()
+    environment = {**os.environ, **options.environment}
+    scope = (*options.command, *options.command_arguments)
+    return NativeProtocol(root, options.tiacore_binary, environment).canonicalize(
+        _graph(
+            options, suites, _fingerprint(root, suites, scope, environment),
+            _excluded(root, options, _graph_path(root, options)), {}, True,
+        ),
     )
-    os.replace(temporary, path)
+
+
+class _Run:
+    """Shared lifecycle for the subprocess runner and pytest's in-process plugin."""
+
+    def __init__(
+        self, options: TiaPytestOptions, suites: list[dict[str, str]], scope: Sequence[str],
+    ) -> None:
+        self.options = options
+        self.suites = suites
+        self.root = Path(options.root).resolve()
+        self.environment = {**os.environ, **options.environment}
+        self.graph_path = _graph_path(self.root, options)
+        self.state_path = self.graph_path.with_suffix(".state.json")
+        self.excluded = _excluded(self.root, options, self.graph_path)
+        self.target = verification_target(self.environment)
+        if self.target is not None and self.target.directory != self.root:
+            self.excluded += (self.target.directory,)
+        self.native = NativeProtocol(self.root, options.tiacore_binary, self.environment)
+        self.fingerprint = _fingerprint(self.root, suites, scope, self.environment)
+        graph = read_json(self.graph_path)
+        self.graph = graph if isinstance(graph, dict) else None
+        state = read_json(self.state_path)
+        self.previous = None
+        if self.graph is not None and isinstance(state, dict) and state.get("graph") == self._digest(graph):
+            baseline = state.get("baseline")
+            if isinstance(baseline, dict):
+                self.previous = baseline
+        self.baseline, automatic = detect_changes(self.root, self.previous, self.excluded)
+        changes = automatic if options.changes is None else options.changes
+        policy = {
+            "forceFull": options.force_full or fresh_requested(self.environment.get("TIA_FRESH"))
+            or (self.graph is not None and changes is None),
+            "ignoreChanges": options.ignore_changes,
+            "onUnknownChange": options.on_unknown_change,
+        }
+        arguments = dict(
+            catalog=suites, changes=changes or (), fingerprint=self.fingerprint,
+            environment_fingerprint=options.environment_fingerprint, policy=policy,
+        )
+        try:
+            self.plan = self.native.plan(**arguments, graph=self.graph)
+        except NativeError:
+            if self.graph is None:
+                raise
+            # Some malformed wire documents are rejected before planning.
+            # Confirm the cache is invalid through Rust before retrying cold.
+            try:
+                self.native.canonicalize(self.graph)
+            except NativeError:
+                self.graph = None
+            else:
+                raise
+            self.plan = self.native.plan(**arguments)
+        selected = set(self.plan["selected"])
+        self.executed = [suite for suite in suites if suite["id"] in selected]
+
+    @staticmethod
+    def _digest(graph: dict[str, Any]) -> str:
+        return hashlib.sha256(json_bytes(graph)).hexdigest()
+
+    def finish(
+        self,
+        status: int,
+        runtime: Mapping[str, set[str]],
+        outcomes: Mapping[str, str],
+        *,
+        collect_only: bool = False,
+    ) -> None:
+        if collect_only or (status != 0 and self.target is None):
+            return
+        if not self.executed and self.graph is not None and self.plan["mode"] == "skip":
+            graph = self.graph
+        else:
+            sources: dict[str, set[str]] = defaultdict(set)
+            for file, dependencies in runtime.items():
+                sources[file].update(dependencies)
+            if self.graph is not None and self.plan["mode"] == "selective":
+                suite_files = {suite["id"]: suite["file"] for suite in self.suites}
+                for edge in self.graph["observations"]:
+                    if edge["kind"] == "executed" and edge["suiteId"] in suite_files:
+                        file = suite_files[edge["suiteId"]]
+                        sources[file].add(edge["source"])
+            graph = self.native.canonicalize(_graph(
+                self.options, self.suites, self.fingerprint, self.excluded, sources,
+                all(outcomes.get(suite["id"]) in {"passed", "failed"} for suite in self.executed),
+            ))
+        if self.target is not None:
+            write_snapshot(
+                self.target, runner=runner_name("pytest", self.root, self.graph_path),
+                plan=self.plan, graph=graph, outcomes=outcomes, success=status == 0,
+            )
+        if status == 0 and graph["complete"]:
+            baseline = self.baseline
+            if self.options.changes is not None and len(self.executed) != len(self.suites):
+                # Explicit inputs can omit edits. Leave those visible to the next automatic run.
+                baseline = self.previous
+            atomic_write(self.graph_path, json_bytes(graph))
+            atomic_write(self.state_path, json_bytes({"baseline": baseline, "graph": self._digest(graph)}))
 
 
 class TiaPytestRunner:
     def __init__(self, options: TiaPytestOptions) -> None:
         self.options = options
 
-    def run(self) -> TiaPytestResult:
-        target = verification_target(os.environ)
-        root = Path(self.options.root).resolve()
-        graph_path = (root / self.options.graph_path).resolve()
-        suites = discover_pytest_suites(self.options)
-        fingerprint = pytest_catalog_fingerprint(root, suites)
-        graph = _read_graph(graph_path)
-        plan = create_impact_plan(
-            catalog=suites,
-            changes=list(self.options.changes),
-            environment_fingerprint=self.options.environment_fingerprint,
-            fingerprint=fingerprint,
-            graph=graph,
-            force_full=self.options.force_full
-            or fresh_requested(os.environ.get("TIA_FRESH")),
-            ignore_changes=self.options.ignore_changes,
-            on_unknown_change=self.options.on_unknown_change,
-        )
-        selected = set(plan["selected"])
-        executed = [suite for suite in suites if suite["id"] in selected]
+    def run(self, *, stdout=None) -> TiaPytestResult:
+        options = self.options
+        run = _Run(options, discover_pytest_suites(options), (*options.command, *options.command_arguments))
         status = 0
         outcomes: dict[str, str] = {}
-        if executed:
-            with junit_report(target is not None) as report:
-                completed = subprocess.run(
-                    [
-                        *self.options.command,
-                        *self.options.command_arguments,
-                        *report.arguments,
-                        *(suite["file"] for suite in executed),
-                    ],
-                    cwd=root,
-                    env={**os.environ, **self.options.environment},
-                    check=False,
+        runtime: dict[str, set[str]] = {}
+        collect_only = False
+        if run.executed:
+            with TemporaryDirectory(prefix="tiacore-pytest-") as directory, junit_report(run.target is not None) as report:
+                events = Path(directory) / "events.json"
+                request = Path(directory) / "trace.json"
+                files = {suite["file"]: suite["id"] for suite in run.executed}
+                request.write_bytes(json_bytes({
+                    "root": str(run.root), "excluded": list(map(str, run.excluded)),
+                    "output": str(events), "files": list(files),
+                }))
+                environment = run.environment.copy()
+                environment[TRACING_ENV] = str(request)
+                # pytest reads its plugin options from the environment. Other
+                # commands still receive the same arguments as the old runner.
+                addopts = "-p no:tiacore -p tiacore.pytest_plugin"
+                environment["PYTEST_ADDOPTS"] = f"{environment.get('PYTEST_ADDOPTS', '')} {addopts}"
+                sdk = str(Path(__file__).resolve().parents[1])
+                environment["PYTHONPATH"] = os.pathsep.join(
+                    filter(None, (sdk, environment.get("PYTHONPATH"))),
                 )
-                status = completed.returncode
-                outcomes = suite_outcomes(executed, status, report.path)
-        promoted = None
-        if status == 0 or target is not None:
-            try:
-                promoted = create_pytest_graph(self.options, suites)
-            except (OSError, ValueError):
-                # A failed run promotes nothing, so a graph that cannot be
-                # built only costs its snapshot, never the run's result.
-                if status == 0:
-                    raise
-        if target is not None and promoted is not None:
-            write_snapshot(
-                target,
-                runner=runner_name("pytest", root, graph_path),
-                plan=plan,
-                graph=promoted,
-                outcomes=outcomes,
-                success=status == 0,
-            )
-        if status == 0 and promoted is not None:
-            _write_graph(graph_path, promoted)
-        return TiaPytestResult(
-            plan=plan,
-            status=status,
-            success=status == 0,
-        )
+                status = subprocess.run(
+                    [*options.command, *options.command_arguments, *report.arguments, *files],
+                    cwd=run.root, env=environment, stdout=stdout, check=False,
+                ).returncode
+                traces = read_json(events)
+                if traces is None:
+                    outcomes = suite_outcomes(run.executed, status, report.path)
+                else:
+                    for file, sources in traces["files"].items():
+                        runtime[file] = set(sources)
+                    outcomes = {
+                        files[file]: outcome for file, outcome in traces["outcomes"].items()
+                        if file in files
+                    }
+                    collect_only = traces["collectOnly"]
+                    if report.path is not None and status == 1:
+                        # Preserve conservative JUnit handling for failures
+                        # outside a traced item's setup/call/teardown.
+                        xml = suite_outcomes(run.executed, status, report.path)
+                        if "failed" not in outcomes.values():
+                            outcomes.update(xml)
+        run.finish(status, runtime, outcomes, collect_only=collect_only)
+        return TiaPytestResult(run.plan, status, status == 0)
 
 
-def tia(
-    options: TiaPytestOptions | None = None,
-    **values: Any,
-) -> TiaPytestRunner:
+def tia(options: TiaPytestOptions | None = None, **values: Any) -> TiaPytestRunner:
     if options is not None and values:
         raise TypeError("pass TiaPytestOptions or keyword options, not both")
     return TiaPytestRunner(options or TiaPytestOptions(**values))

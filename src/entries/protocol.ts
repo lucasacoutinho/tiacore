@@ -18,5 +18,6 @@ export {
 export {
   normalizeProtocolPath,
   normalizeProtocolPaths,
-} from '../engine/plan/protocol.ts'
-export { parseArtifactEnvelope, parseImpactGraph } from '../wire/decode.ts'
+  parseArtifactEnvelope,
+  parseImpactGraph,
+} from '../native/protocol.ts'

@@ -1,73 +1,73 @@
 # tiacore for pytest
 
-This SDK implements tiacore protocol v1 for pytest at static-impact, test-file
-granularity. It discovers real pytest files and local Python imports, executes
-selected files through pytest, and only promotes a graph after pytest succeeds.
+tiacore selects pytest test files affected by project changes. The Python SDK
+collects dependencies and outcomes. The native `tiacore` CLI builds the plan and
+canonicalizes the dependency graph. The SDK supports Python 3.10+ and has no
+runtime dependencies. Install pytest to run real tests.
 
-```python
-from tiacore import TiaPytestOptions, tia
-
-result = tia(
-    TiaPytestOptions(
-        root=".",
-        changes=("src/package/service.py",),
-        environment_fingerprint="python-3.12-pytest-8",
-    )
-).run()
-raise SystemExit(result.status)
+```sh
+python -m pip install ./sdks/python pytest
+cargo build --release -p tiacore-cli
+export TIACORE_BIN="$PWD/target/release/tiacore"
 ```
 
-From a shell, `python -m tiacore` (or `tiacore-pytest`) takes the same options:
-`--root`, `--tests`, `--project`, `--change`, `--ignore-change` (each repeatable
-where it lists), `--on-unknown-change full|ignore`, `--command "uv run pytest"`
-(split like a POSIX shell), `--environment-fingerprint` (required), `--graph`
-and `--force-full`. Every other argument goes to pytest. Flags are never
-abbreviated, so pytest's `--ignore` and `--co` reach pytest unchanged. The plan
-is the last line of output, and the exit status is pytest's.
+The SDK also looks in `native/bin`, `target/release`, `target/debug`, and
+`PATH`. Use `--tia-binary` with pytest or `--tiacore-bin` with the runner to
+choose a binary for one invocation.
 
-The adapter deliberately does not claim runtime coverage, cached pytest
-outcomes, or case-level selection. Unknown Python or configuration changes run
-the complete discovered suite.
+## Run pytest
 
-## Protocol conformance
+From the Python project directory, use pytest's normal collection with `--tia`.
 
-`tiacore.create_impact_plan` is certified against every shared vector in
-`docs/protocol/conformance/protocol/v1` (`plans.json`, `invalid-graphs.json`,
-`canonicalization.json` and the generated `generated-plans.json`), and the plan
-it returns matches the TypeScript planner field for field.
+```sh
+pytest --tia
+pytest --tia-fresh
+```
 
-- Collections sort by UTF-16 code unit, like the TypeScript planner.
-- Changed paths lose trailing slashes and `x/../` segments; paths that name or
-  leave the project root raise `ValueError`.
-- `ignore_changes` and graph invalidators use the shared glob subset: `*` and
-  `?` stay inside one path segment, a whole `**` segment spans zero or more
-  segments, `[...]` and `{a,b}` work and dotfiles match.
-- `TIA_FRESH` set to `1`, `true`, `yes` or `on` (any case) forces a full run.
-- A graph file that is missing, unreadable, not UTF-8 or not valid JSON counts
-  as no graph and yields a full run. Symlinks that leave the project are
-  skipped, and relative imports are followed.
-- A test file depends on what it imports, on every `conftest.py` pytest loads
-  for it and what those import, and on the `__init__.py` of each package that an
-  import, the test file or a `conftest.py` passes through.
+The standalone runner discovers `test_*.py` and `*_test.py` under `tests/` by
+default. Set `--test-root` to scan a different directory. Arguments after `--`
+go to pytest.
 
-## Verification snapshots
+```sh
+tiacore-pytest --root path/to/project --test-root tests --json -- -q
+tiacore-pytest --change src/example/parser.py
+```
 
-`tiacore verify -- <command>` runs a command selectively and in full with
-`TIA_VERIFICATION_DIRECTORY` and `TIA_VERIFICATION_PHASE` (`selective` or
-`full`) set. When both are set, `TiaPytestRunner.run` also writes a
-suite-granular snapshot to
-`<directory>/<phase>/<sha256 of runner NUL graph fingerprint>.json`: the plan,
-the graph it would promote (also after a failed run), the suites it executed and
-how each ended. The runner is `pytest:<graph_path>`, for example
-`pytest:.tia/pytest/graph.json`. With neither variable set nothing changes; with
-only one, or an unknown phase, `run` raises `ValueError` before it plans.
+The first run builds a baseline. Later runs compare the Git HEAD and working
+tree with that baseline. Outside Git, tiacore compares SHA-256 file hashes. Use
+`--change` to supply the complete change list for one run. Configuration changes
+such as edits to `pytest.ini`, `pyproject.toml` or `uv.lock` can trigger a full
+run. Use the runner's `--ignore-change` for globs and
+`--on-unknown-change ignore` to skip unrecognized changes. By default an
+unrecognized change triggers a full run. Set `TIA_FRESH=1` or pass
+`tiacore-pytest --force` to run the full suite.
 
-A run that exits 0 passes every executed suite. When a target is set, pytest
-also gets `--junitxml=<temporary file>` after `command_arguments`, and a run
-that exits 1 is attributed through that report: a testcase belongs to the suite
-whose module name (`tests/test_a.py` is `tests.test_a`) is its `classname` or a
-dotted prefix of it. A suite with a failing or erroring testcase is `failed`, a
-suite whose testcases all passed is `passed`, and a suite without a testcase is
-`unknown`. A failure no suite owns (a collection error, a `rootdir` that names
-tests differently), a report that is missing or unreadable, a report without any
-failure, and any other exit status leave every executed suite `unknown`.
+The default cache is `.tia/pytest/`. Use `--tia-cache-dir` or `--cache-dir` to
+choose a directory. `graph.json` is a Rust protocol graph and `graph.state.json`
+records the baseline that belongs to it. A failed test run preserves the last
+successful state.
+
+## Dependency tracking and verification
+
+The plugin traces collection and each item's setup, test body and teardown. On
+Python 3.12+ it uses `sys.monitoring` to disable observed code locations for the
+rest of each trace. Python 3.10 and 3.11 use `sys.settrace`. Static imports add
+dependencies from unexecuted branches, `src/` packages and `conftest.py`.
+Runtime observations add project modules loaded through
+`importlib.import_module()` and files used by fixtures. Both entry points plan
+at test-file granularity.
+
+After recording a baseline, edit a dependency and run the same command under
+`tiacore verify` to compare selective and full runs.
+
+```sh
+tiacore verify -- tiacore-pytest
+tiacore verify -- pytest --tia
+```
+
+Run the SDK tests with the standard library. Install pytest in the test
+environment to include the real-pytest integration cases.
+
+```sh
+TIACORE_BIN="$PWD/target/release/tiacore" python3 -B -m unittest discover -s sdks/python/tests -v
+```

@@ -4,7 +4,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -14,8 +13,6 @@ import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { execute } from '../../src/cli/main.ts'
-import type { PerfReport } from '../../src/cli/doctor-perf.ts'
 import { NODE_ENGINES } from '../../src/core/version.ts'
 
 const cli = fileURLToPath(new URL('../../dist/entries/cli.js', import.meta.url))
@@ -41,7 +38,11 @@ afterEach(() => {
 interface DoctorOutput {
   checks: { detail: string; id: string; status: string; title: string }[]
   ok: boolean
-  perf?: PerfReport
+  perf?: {
+    project: { testFiles: number }
+    phases: { name: string; milliseconds: number }[]
+    spans: { name: string }[]
+  }
   tiacore: string
 }
 
@@ -182,31 +183,14 @@ describe('tiacore doctor', () => {
 })
 
 describe('crash reports from the CLI', () => {
-  test('a defect writes a report and names it in the error', async () => {
+  // The Rust CLI test injects a panicking writer to verify defect reports.
+  test('an expected failure writes none', () => {
     const crashes = scratch()
-    vi.stubEnv('TIACORE_CRASH_DIR', crashes)
-    vi.spyOn(process, 'cwd').mockImplementation(() => {
-      throw new RangeError('cwd exploded')
+    const result = doctor(scratch(), ['--graph', join(crashes, 'nope')], {
+      TIACORE_CRASH_DIR: crashes,
     })
-    const outcome = await execute(['doctor', '--json'])
-    vi.restoreAllMocks()
-    expect(outcome.code).toBe(1)
-    expect(outcome.message).toContain('cwd exploded')
-    const [report] = readdirSync(crashes)
-    expect(outcome.message).toContain(join(crashes, report ?? ''))
-    const body = JSON.parse(readFileSync(join(crashes, report ?? ''), 'utf8'))
-    expect(body).toMatchObject({ argv: ['doctor', '--json'] })
-    expect(body.cause).toContain('cwd exploded')
-    vi.unstubAllEnvs()
-  })
-
-  test('an expected failure writes none', async () => {
-    const crashes = scratch()
-    vi.stubEnv('TIACORE_CRASH_DIR', crashes)
-    const outcome = await execute(['doctor', '--graph', join(crashes, 'nope')])
-    expect(outcome.code).toBe(1)
+    expect(result.status).toBe(1)
     expect(readdirSync(crashes)).toEqual([])
-    vi.unstubAllEnvs()
   })
 })
 
@@ -259,6 +243,15 @@ describe('tiacore devtools', () => {
     })
     server.child.kill('SIGINT')
     await expect(exited).resolves.toBe(0)
+    const { createServer } = await import('node:net')
+    const replacement = createServer()
+    await new Promise<void>((resolve, reject) => {
+      replacement.once('error', reject)
+      replacement.listen(server.port, '127.0.0.1', resolve)
+    })
+    await new Promise<void>((resolve, reject) =>
+      replacement.close((error) => (error ? reject(error) : resolve())),
+    )
     const output = server.output()
     expect(output).toContain('Slowest spans')
     expect(output).toContain('Time by span name')
@@ -290,14 +283,26 @@ describe('tiacore devtools', () => {
     expect(result.stderr).toContain('--port must be between 0 and 65535')
   })
 
-  test('a process whose devtools server is absent still finishes and says so', () => {
+  test('a process whose devtools server is absent still finishes and says so', async () => {
     const cwd = scratch()
+    const { createServer } = await import('node:net')
+    const unusedPort = await new Promise<number>((resolve, reject) => {
+      const server = createServer()
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => {
+        const address = server.address()
+        const port =
+          address !== null && typeof address === 'object' ? address.port : 0
+        server.close((error) => (error ? reject(error) : resolve(port)))
+      })
+    })
+    const url = `ws://127.0.0.1:${unusedPort}`
     const result = spawnSync(process.execPath, [cli, 'doctor', '--json'], {
       cwd,
       encoding: 'utf8',
-      env: { ...process.env, TIACORE_DEVTOOLS: 'ws://localhost:1' },
+      env: { ...process.env, TIACORE_DEVTOOLS: url },
     })
     expect(result.status).toBe(0)
-    expect(result.stderr).toContain('no devtools server at ws://localhost:1')
+    expect(result.stderr).toContain(`no devtools server at ${url}`)
   })
 })

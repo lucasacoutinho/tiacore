@@ -1,0 +1,38 @@
+{
+  "name": "@lucasacoutinho/tiacore-win32-x64-msvc",
+  "version": "3.0.0",
+  "description": "Native tiacore addon and CLI for win32-x64-msvc",
+  "homepage": "https://github.com/lucasacoutinho/tiacore#readme",
+  "bugs": {
+    "url": "https://github.com/lucasacoutinho/tiacore/issues"
+  },
+  "license": "Apache-2.0",
+  "author": "Lucas Coutinho",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lucasacoutinho/tiacore.git"
+  },
+  "files": [
+    "NOTICE",
+    "index.win32-x64-msvc.node",
+    "bin/tiacore.exe"
+  ],
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "main": "index.win32-x64-msvc.node",
+  "exports": {
+    ".": "./index.win32-x64-msvc.node",
+    "./bin": "./bin/tiacore.exe",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": "^22.12.0 || >=24.0.0"
+  }
+}
