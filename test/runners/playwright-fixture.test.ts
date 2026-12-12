@@ -16,6 +16,7 @@ import {
 } from '../../src/runners/playwright/protocol.ts'
 import { clearSourceMapCaches } from '../../src/runners/playwright/source-maps.ts'
 import { assertNoLeak } from '../support/leak.ts'
+import { failedDownloadOrigin } from './support/failed-download.ts'
 
 // A page and a context with Playwright's listener API and nothing else. The
 // context reports no browser, so the fixture records responses, not V8
@@ -130,6 +131,7 @@ afterEach(() => {
 
 describe('the dependency fixture', () => {
   test('records the scripts the page loaded during the test', async () => {
+    const origin = await failedDownloadOrigin()
     mkdirSync(join(root, 'src'))
     writeFileSync(join(root, 'src/app.js'), '')
     const page = new FakeContext().newPage()
@@ -138,8 +140,7 @@ describe('the dependency fixture', () => {
     await fixtureBody()(
       { page },
       async () => {
-        // Port 9 refuses the download, which leaves the script's own path.
-        page.emit('response', scriptResponse('http://127.0.0.1:9/src/app.js'))
+        page.emit('response', scriptResponse(`${origin}/src/app.js`))
       },
       testInfo(attachments),
     )
@@ -191,6 +192,7 @@ describe('the dependency fixture', () => {
   })
 
   test('retains nothing of a finished test on a page shared between tests', async () => {
+    const origin = await failedDownloadOrigin()
     const page = new FakeContext().newPage()
     const body = fixtureBody()
     page.setMaxListeners(0)
@@ -199,10 +201,7 @@ describe('the dependency fixture', () => {
         body(
           { page },
           async () => {
-            page.emit(
-              'response',
-              scriptResponse('http://127.0.0.1:9/src/app.js'),
-            )
+            page.emit('response', scriptResponse(`${origin}/src/app.js`))
           },
           testInfo(),
         ),
