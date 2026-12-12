@@ -291,11 +291,11 @@ describe('runnable fixture projects', async () => {
   test('merges simultaneous local Vitest shards and reconstructs full coverage', async () => {
     const root = createFixtureProject('sharded-vitest')
     const [first, second] = await Promise.all([
-      runVitestAsync(root, ['run', '--shard=1/2'], 20_000, {
+      runVitestAsync(root, ['run', '--shard=1/2', '--coverage'], 20_000, {
         TIA_FRESH: '1',
         TIA_SHARD_GROUP: 'local-suite',
       }),
-      runVitestAsync(root, ['run', '--shard=2/2'], 20_000, {
+      runVitestAsync(root, ['run', '--shard=2/2', '--coverage'], 20_000, {
         TIA_FRESH: '1',
         TIA_SHARD_GROUP: 'local-suite',
       }),
@@ -436,7 +436,7 @@ describe('runnable fixture projects', async () => {
     () => {
       const root = createFixtureProject('mixed-browser')
 
-      const initial = runVitest(root, ['run'], 30_000)
+      const initial = runVitest(root, ['run', '--coverage'], 30_000)
       expect(initial.status, initial.output).toBe(0)
       expect(executions(root).sort()).toEqual([
         'browser-a-sibling',
@@ -447,7 +447,7 @@ describe('runnable fixture projects', async () => {
 
       resetExecutions(root)
       writeFileSync(join(root, 'src/b.css'), '.browser-b { color: blue; }\n')
-      const replay = runVitest(root, ['run'], 30_000)
+      const replay = runVitest(root, ['run', '--coverage'], 30_000)
       expect(replay.status, replay.output).toBe(0)
       expect(executions(root), replay.output).toEqual(['browser-b'])
       expect(replay.output).toContain(

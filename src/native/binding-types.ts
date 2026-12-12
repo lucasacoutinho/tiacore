@@ -23,13 +23,14 @@ import type {
   TiaAdapterScenarioDefinition,
   TiaExecutableCertificationOptions,
 } from '../core/conformance.ts'
-import type { TiaCoreOptions, TiaObservation } from '../core/core-options.ts'
-import type { TiaCoverageMap, TiaCoverageThresholds } from '../core/coverage.ts'
+import type { TiaCoreOptions } from '../core/core-options.ts'
+import type { TiaCoverageMap } from '../core/coverage.ts'
 import type {
   TiaFrameworkEdgeContext,
   TiaFrameworkOptions,
 } from '../core/framework.ts'
 import type { NormalizedPath } from '../core/path.ts'
+import type { TiaReplayRunEvent } from '../core/replay.ts'
 import type {
   TiaArtifactEnvelope,
   TiaImpactGraph,
@@ -258,15 +259,9 @@ export interface NativeCore {
   readonly partition: TiaRuntimeGraphPartition | null
   prepare(): RunPlan
   prepareAsync(sources?: Sources, callback?: ProviderCallback): Promise<void>
-  record(input: RecordInput): CommitOutcome
-  commit(
-    observations: readonly TiaObservation[],
-    wholeTestFiles: readonly string[],
-  ): TiaRuntimeGraph | null
-  commitOutcome(
-    observations: readonly TiaObservation[],
-    wholeTestFiles: readonly string[],
-  ): CommitOutcome
+  record(input: string): string
+  commit(observations: string, wholeTestFiles: readonly string[]): string
+  commitOutcome(observations: string, wholeTestFiles: readonly string[]): string
   explain(maximumDecisions?: number): string
   replayedResults(): CachedTestResult[]
 }
@@ -591,7 +586,7 @@ export interface NativeBinding {
   normalizeProtocolPath(value: string): string
   normalizeProtocolPaths(values: readonly string[]): string[]
   mergeImpactGraphs(graphs: readonly TiaImpactGraph[]): TiaImpactGraph
-  explainPlan(plan: RunPlan, maximumDecisions?: number): string
+  explainPlan(plan: TiaReplayRunEvent, maximumDecisions?: number): string
   executeSuites(
     input: { suites: readonly TiaSuiteDescriptor[]; maxConcurrency: number },
     run: (id: string) => Promise<number>,
@@ -616,24 +611,12 @@ export interface NativeBinding {
     complete: boolean
     files: string[]
   }
-  mergeCoverage(
-    input: { root: string } & (
-      | { graph: TiaRuntimeGraph }
-      | {
-          coverageMaps: Record<string, TiaCoverageTemplate>
-          records: readonly TiaCoverageRecord[]
-        }
-    ),
-  ): TiaCoverageMap
+  mergeCoverage(input: string): TiaCoverageMap
   compactFileCoverage(file: TiaCoverageTemplate): {
     hits: TiaCoverageHits
     template: TiaCoverageTemplate
   }
-  evaluateCoverageThresholds(input: {
-    coverage: TiaCoverageMap
-    root: string
-    thresholds: TiaCoverageThresholds | null
-  }): { message: string }[]
+  evaluateCoverageThresholds(input: string): { message: string }[]
   buildVerificationSnapshot(
     input: {
       executedTestIds: readonly string[]

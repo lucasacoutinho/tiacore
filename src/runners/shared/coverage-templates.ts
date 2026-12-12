@@ -50,15 +50,23 @@ export function instrumentationHash(instrumentedCode: string): string | null {
  * coverage can travel and stay in memory as advanced counters only.
  */
 export class CoverageTemplates {
-  private readonly byHash = new Map<string, string>()
+  private readonly byHash = new Map<string, string | undefined>()
   private readonly byId = new Map<string, TiaCoverageTemplate>()
 
-  register(instrumentedCode: string, coverage: FileCoverageData): void {
+  register(
+    instrumentedCode: string,
+    coverage: FileCoverageData | undefined,
+  ): void {
     const hash = instrumentationHash(instrumentedCode)
     if (hash === null || this.byHash.has(hash)) {
       return
     }
 
+    // Dependency tracking still checks for stale transforms without coverage.
+    if (coverage === undefined) {
+      this.byHash.set(hash, undefined)
+      return
+    }
     const template = coverageTemplate(coverage)
     const id = coverageMapId(template)
     this.byHash.set(hash, id)

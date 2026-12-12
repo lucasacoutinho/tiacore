@@ -25,6 +25,7 @@ import {
   assetLookup,
   directlyImportedAssetFiles,
   importedAssetFiles,
+  skippedModuleFiles,
   type ModuleGraphLike,
 } from './module-graph.ts'
 import {
@@ -114,19 +115,34 @@ export class TiaReporter implements Reporter {
     const meta = module.meta()
     const value: TiaModuleMeta | undefined = meta[TIA_META_KEY]
     delete meta[TIA_META_KEY]
-    if (value === undefined) {
+    if (value === undefined && module.state() !== 'skipped') {
       this.incomplete = true
       return
     }
 
     const dependencies = new Set<string>([testFile])
-    const shared = new Set<string>([testFile])
-    this.retainCoverage(
-      this.collectionCoverage,
-      testFile,
-      value.collectionCoverage,
-    )
-    for (const file of value.files) {
+    const graph = module.viteEnvironment?.moduleGraph
+    // Vitest skips beforeAll for a statically skipped file. Its imports can
+    // still change whether the tests run the next time it is collected.
+    if (value === undefined && graph !== undefined) {
+      for (const file of skippedModuleFiles(
+        graph,
+        module.moduleId,
+        this.runtime.root,
+        this.runtime.repositoryRoot,
+      )) {
+        dependencies.add(file)
+      }
+    }
+    const shared = new Set(dependencies)
+    if (value !== undefined) {
+      this.retainCoverage(
+        this.collectionCoverage,
+        testFile,
+        value.collectionCoverage,
+      )
+    }
+    for (const file of value?.files ?? []) {
       const dependency = trackedFile(
         this.runtime.root,
         file,
@@ -134,7 +150,7 @@ export class TiaReporter implements Reporter {
       )
       if (dependency !== null) dependencies.add(dependency)
     }
-    for (const file of value.collectionFiles) {
+    for (const file of value?.collectionFiles ?? []) {
       const dependency = trackedFile(
         this.runtime.root,
         file,
@@ -156,8 +172,7 @@ export class TiaReporter implements Reporter {
       shared.add(file)
     }
 
-    if (module.viteEnvironment !== undefined) {
-      const graph = module.viteEnvironment.moduleGraph
+    if (graph !== undefined && value !== undefined) {
       const sharedAssets = new Set(
         directlyImportedAssetFiles(
           graph,
@@ -182,15 +197,16 @@ export class TiaReporter implements Reporter {
       }
     }
 
-    if (!value.concurrent) {
+    const concurrent = value?.concurrent ?? false
+    if (!concurrent) {
       this.collectionFiles.set(
         testFile,
         [...shared].filter((file) => file !== testFile).sort(),
       )
     }
     this.modules.set(testFile, {
-      concurrent: value.concurrent,
-      graph: module.viteEnvironment?.moduleGraph,
+      concurrent,
+      graph,
       shared,
     })
     this.executedFiles.add(testFile)
@@ -307,6 +323,7 @@ export class TiaReporter implements Reporter {
         `TIA cannot reconstruct coverage for ${unknown[0]} because tiacore did not instrument it in this run, for example when Vitest's experimental.fsModuleCache served a cached transform.`,
       )
     }
+    if (!this.runtime.coverage.enabled) return
     target.set(
       key,
       this.runtime.coverageTemplates.record(
@@ -402,14 +419,18 @@ export class TiaReporter implements Reporter {
       complete: runtime.partition === null && recordComplete,
       coverageComplete:
         plan.mode === 'record'
-          ? recordComplete
-          : (plan.graph?.coverageComplete ?? false),
-      collectionCoverage: Object.fromEntries(this.collectionCoverage),
+          ? runtime.coverage.enabled && recordComplete
+          : (runtime.coverage.enabled || this.executedFiles.size === 0) &&
+            (plan.graph?.coverageComplete ?? false),
+      ...(runtime.coverage.enabled && {
+        collectionCoverage: Object.fromEntries(this.collectionCoverage),
+        coverageMaps: runtime.coverageTemplates.maps([
+          ...this.collectionCoverage.values(),
+          ...this.testCoverage.values(),
+        ]),
+        testCoverage: Object.fromEntries(this.testCoverage),
+      }),
       collectionFiles: Object.fromEntries(this.collectionFiles),
-      coverageMaps: runtime.coverageTemplates.maps([
-        ...this.collectionCoverage.values(),
-        ...this.testCoverage.values(),
-      ]),
       executedFiles: [...this.executedFiles],
       executedTestIds: [...this.results.keys()],
       fallbackEdges: Object.fromEntries(this.edges),
@@ -422,7 +443,6 @@ export class TiaReporter implements Reporter {
       presentFiles: [...this.executedFiles, ...this.replayedFiles],
       results: Object.fromEntries(this.results),
       success: !failedRun,
-      testCoverage: Object.fromEntries(this.testCoverage),
       testEdges: Object.fromEntries(this.testEdges),
     }
     const span = runtime.telemetry?.span('tia.store.commit')

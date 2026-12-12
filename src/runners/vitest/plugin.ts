@@ -525,7 +525,9 @@ export function tia(options: TiaOptions = {}): Plugin {
         )
         current.coverageTemplates.register(
           transformed,
-          instrumenter.lastFileCoverage(),
+          current.coverage.enabled
+            ? instrumenter.lastFileCoverage()
+            : undefined,
         )
         return {
           code: transformed,

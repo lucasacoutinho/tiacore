@@ -8,7 +8,7 @@ use std::{
 use crate::{
     artifacts::{SourcesInput, TrustInput},
     blocking, call_json, decode, encode, encode_js, encode_json, encode_optional_js, invalid,
-    json_to_js, json_to_js_sorted, native_error,
+    json_to_js_sorted, native_error,
     store::ObservationsInput,
     JsonCallback,
 };
@@ -568,9 +568,15 @@ pub fn compact_file_coverage(file: Value) -> Result<Value> {
     Ok(json!({ "hits": hits, "template": template }))
 }
 
+// A run's counters can exceed napi-rs's node limit for serde_json::Value.
+// Deserialize the complete document in Rust, including on coverage replay.
+fn decode_json<T: serde::de::DeserializeOwned>(json: &str, label: &str) -> Result<T> {
+    serde_json::from_str(json).map_err(|error| invalid(format!("{label}: {error}")))
+}
+
 #[napi]
-pub fn merge_coverage(env: &Env, input: Value) -> Result<Unknown<'_>> {
-    let coverage = merged_coverage(input)?;
+pub fn merge_coverage(env: &Env, input: String) -> Result<Unknown<'_>> {
+    let coverage = merged_coverage(decode_json(&input, "coverage merge input")?)?;
     // Preserve Istanbul's key order in nested instrumentation metadata.
     json_to_js_sorted(env, encode(coverage)?, 2)
 }
@@ -583,8 +589,8 @@ struct ThresholdInput {
 }
 
 #[napi]
-pub fn evaluate_coverage_thresholds(input: Value) -> Result<Value> {
-    let input: ThresholdInput = decode(input, "coverage thresholds input")?;
+pub fn evaluate_coverage_thresholds(input: String) -> Result<Value> {
+    let input: ThresholdInput = decode_json(&input, "coverage thresholds input")?;
     encode(thresholds::coverage_threshold_failures(
         &input.coverage,
         &input.root,
@@ -729,13 +735,19 @@ impl NativeTiaCore {
     }
 }
 
-fn commit_result(outcome: CommitOutcome) -> Value {
-    match outcome {
-        CommitOutcome::Committed(graph) => json!({ "status": "committed", "graph": graph }),
-        CommitOutcome::Skipped(reason) => json!({
-            "status": "skipped", "reason": skipped_commit_message(&reason),
-        }),
+fn commit_result(outcome: CommitOutcome) -> Result<String> {
+    #[derive(Serialize)]
+    #[serde(tag = "status", rename_all = "lowercase")]
+    enum ResultJson {
+        Committed { graph: Box<TiaRuntimeGraph> },
+        Skipped { reason: String },
     }
+    encode_json(match outcome {
+        CommitOutcome::Committed(graph) => ResultJson::Committed { graph },
+        CommitOutcome::Skipped(reason) => ResultJson::Skipped {
+            reason: skipped_commit_message(&reason),
+        },
+    })
 }
 
 #[napi]
@@ -862,8 +874,8 @@ impl NativeTiaCore {
     }
 
     #[napi]
-    pub fn record<'env>(&self, env: &'env Env, input: Value) -> Result<Unknown<'env>> {
-        let input: RecordInput = decode(input, "run observations")?;
+    pub fn record(&self, input: String) -> Result<String> {
+        let input: RecordInput = decode_json(&input, "run observations")?;
         let defaults = RunStamp::default();
         let stamp = RunStamp {
             complete: input.complete.unwrap_or(defaults.complete),
@@ -880,37 +892,31 @@ impl NativeTiaCore {
             )
             .map_err(native_error)
         })?;
-        json_to_js(env, commit_result(result))
+        commit_result(result)
     }
 
     #[napi]
-    pub fn commit_outcome<'env>(
+    pub fn commit_outcome(
         &self,
-        env: &'env Env,
-        observations: Value,
+        observations: String,
         whole_test_files: Vec<String>,
-    ) -> Result<Unknown<'env>> {
-        let observations: Vec<TiaObservation> = decode(observations, "test observations")?;
+    ) -> Result<String> {
+        let observations: Vec<TiaObservation> = decode_json(&observations, "test observations")?;
         let outcome = self.with_run(|run| {
             run.commit_outcome(&observations, &whole_test_files)
                 .map_err(native_error)
         })?;
-        json_to_js(env, commit_result(outcome))
+        commit_result(outcome)
     }
 
     #[napi]
-    pub fn commit<'env>(
-        &self,
-        env: &'env Env,
-        observations: Value,
-        whole_test_files: Vec<String>,
-    ) -> Result<Unknown<'env>> {
-        let observations: Vec<TiaObservation> = decode(observations, "test observations")?;
+    pub fn commit(&self, observations: String, whole_test_files: Vec<String>) -> Result<String> {
+        let observations: Vec<TiaObservation> = decode_json(&observations, "test observations")?;
         let graph = self.with_run(|run| {
             run.commit(&observations, &whole_test_files)
                 .map_err(native_error)
         })?;
-        encode_js(env, graph)
+        encode_json(graph)
     }
 
     #[napi]

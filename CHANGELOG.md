@@ -5,6 +5,24 @@ follow Semantic Versioning.
 
 ## Unreleased
 
+## 3.0.1 - 2026-12-12
+
+### Fixed
+
+- Large Vitest suites can now save and replay baselines without hitting the
+  native addon's JSON value limit, including when generating coverage reports
+  ([#40](https://github.com/lucasacoutinho/tiacore/issues/40)).
+- Vitest files with only statically skipped tests no longer prevent the suite
+  from saving its baseline. Changes to imported skip conditions trigger a fresh
+  run of the affected file
+  ([#41](https://github.com/lucasacoutinho/tiacore/issues/41)).
+
+### Changed
+
+- Vitest saves coverage counters only when coverage is enabled. Running with
+  `--coverage` after a baseline without counters runs the full suite once to
+  collect them.
+
 ## 3.0.0 - 2026-12-12
 
 The Rust engine now handles test selection, graph storage, artifacts,

@@ -54,6 +54,7 @@ function recordCase(
 }
 
 interface ReporterState {
+  incomplete: boolean
   edges: Map<string, string[]>
   testEdges: Map<string, TiaTestEdge>
   testCoverage: Map<string, unknown>
@@ -90,6 +91,21 @@ function assetGraph(asset: string) {
 }
 
 describe('Vitest reporter module evidence', () => {
+  test.each(['passed', 'failed', 'pending'] as const)(
+    'rejects missing module metadata when the module is %s',
+    (status) => {
+      const reporter = new TiaReporter(
+        initialRuntime(normalizeOptions({}), root),
+      )
+      reporter.onTestModuleEnd({
+        moduleId: path('test/no-meta.test.ts'),
+        meta: () => ({}),
+        state: () => status,
+      } as TestModule)
+      expect(state(reporter).incomplete).toBe(true)
+    },
+  )
+
   test('bounds the number of cached paths without dropping evidence', () => {
     const reporter = new TiaReporter(initialRuntime(normalizeOptions({}), root))
     const getModuleById = vi.fn<ModuleGraphLike['getModuleById']>((id) => ({

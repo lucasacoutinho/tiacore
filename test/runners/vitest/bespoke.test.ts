@@ -639,7 +639,7 @@ test('persistently failing case', () => {
 
   test('reconstructs native coverage from affected and cached test shards', () => {
     const root = createProject()
-    expect(runVitest(root).status).toBe(0)
+    expect(runVitest(root, ['run', '--coverage']).status).toBe(0)
     resetExecutions(root)
     writeFileSync(join(root, 'src/a.ts'), "export const a = () => 'a'\n\n")
 

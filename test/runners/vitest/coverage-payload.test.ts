@@ -99,6 +99,7 @@ describe('Vitest coverage payloads', () => {
     const root = createProject({
       extraFiles,
       include: "['test/t*.test.ts']",
+      pluginOptions: '{ coverage: true }',
       testConfig: "reporters: ['default', './probe-reporter.js'],",
     })
 

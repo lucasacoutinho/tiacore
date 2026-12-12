@@ -272,9 +272,14 @@ export class CoreRun {
     ])
     const success = observations.every((item) => item.state !== 'failed')
     if (this.frameworks === undefined && !this.coverage) {
-      outcome = fromNative(() =>
-        this.native.commitOutcome(observations, wholeTestFiles),
-      )
+      outcome = JSON.parse(
+        fromNative(() =>
+          this.native.commitOutcome(
+            JSON.stringify(observations),
+            wholeTestFiles,
+          ),
+        ),
+      ) as CommitOutcome
     } else {
       const edges = observations.map((observation) =>
         resolveFrameworkEdges(this.frameworks, {
@@ -333,7 +338,9 @@ export class CoreRun {
   }
 
   record(input: RecordInput): CommitOutcome {
-    return fromNative(() => this.native.record(input))
+    return JSON.parse(
+      fromNative(() => this.native.record(JSON.stringify(input))),
+    ) as CommitOutcome
   }
 
   replayedResults() {

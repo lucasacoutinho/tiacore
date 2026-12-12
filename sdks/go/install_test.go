@@ -12,7 +12,7 @@ func TestInstallFromReleaseTag(t *testing.T) {
 	configureGo(t)
 	const project = "github.com/lucasacoutinho/tiacore"
 	const sdk = project + "/v3/sdks/go"
-	const tag = "v3.0.0"
+	const tag = "v3.0.1"
 	repo, consumer := t.TempDir(), t.TempDir()
 
 	// Fetch the public path from a local Git tag, without a go.mod replace.

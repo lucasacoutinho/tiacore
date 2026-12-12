@@ -51,31 +51,50 @@ function entryModules(
   ]
 }
 
-export function importedAssetFiles(
+function importedFiles(
   graph: ModuleGraphLike,
   moduleId: string,
   root: string,
-  repositoryRoot = root,
+  repositoryRoot: string,
+  select: (node: ModuleNodeLike) => string | null,
 ): string[] {
   const modules = new Set(entryModules(graph, moduleId))
-  const assets = new Set<string>()
+  const files = new Set<string>()
 
   // Set iteration also visits modules discovered during the walk, once each.
   for (const current of modules) {
     for (const imported of current.importedModules) {
       modules.add(imported)
 
-      const file = assetFile(imported)
+      const file = select(imported)
       if (file === null) continue
 
       const relative = trackedFile(root, file, repositoryRoot)
       if (relative !== null) {
-        assets.add(relative)
+        files.add(relative)
       }
     }
   }
 
-  return [...assets].sort()
+  return [...files].sort()
+}
+
+export function importedAssetFiles(
+  graph: ModuleGraphLike,
+  moduleId: string,
+  root: string,
+  repositoryRoot = root,
+): string[] {
+  return importedFiles(graph, moduleId, root, repositoryRoot, assetFile)
+}
+
+export function skippedModuleFiles(
+  graph: ModuleGraphLike,
+  moduleId: string,
+  root: string,
+  repositoryRoot: string,
+): string[] {
+  return importedFiles(graph, moduleId, root, repositoryRoot, moduleFile)
 }
 
 const MAX_CACHED_PATHS = 1_024

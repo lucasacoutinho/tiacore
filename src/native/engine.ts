@@ -1,7 +1,13 @@
-import type { RunPlan } from '../core/runtime.ts'
+import type {
+  RunPlan,
+  TiaCoverageRecord,
+  TiaCoverageTemplate,
+  TiaRuntimeGraph,
+} from '../core/runtime.ts'
 import type { TiaCoverageMap, TiaCoverageThresholds } from '../core/coverage.ts'
 import { asyncNativeFunction, binding, nativeFunction } from './binding.ts'
 import { fromNative } from './errors.ts'
+import { replayRunEvent } from './replay.ts'
 
 export const globMatch = nativeFunction((addon) => addon.globMatch)
 export const normalizedConcurrency = nativeFunction(
@@ -27,7 +33,18 @@ export const builtinFrameworkFingerprint = nativeFunction(
 export const discoverFrameworkEdges = nativeFunction(
   (addon) => addon.discoverFrameworkEdges,
 )
-export const mergeCoverage = nativeFunction((addon) => addon.mergeCoverage)
+export function mergeCoverage(
+  input: { root: string } & (
+    | { graph: TiaRuntimeGraph }
+    | {
+        coverageMaps: Record<string, TiaCoverageTemplate>
+        records: readonly TiaCoverageRecord[]
+      }
+  ),
+) {
+  return fromNative(() => binding().mergeCoverage(JSON.stringify(input)))
+}
+
 export const compactFileCoverage = nativeFunction(
   (addon) => addon.compactFileCoverage,
 )
@@ -61,7 +78,7 @@ export function evaluateCoverageThresholds(input: {
             ],
           ),
         ) as TiaCoverageThresholds)
-  return nativeCoverageThresholds({ ...input, thresholds })
+  return nativeCoverageThresholds(JSON.stringify({ ...input, thresholds }))
 }
 export const buildVerificationSnapshot = nativeFunction(
   (addon) => addon.buildVerificationSnapshot,
@@ -97,7 +114,9 @@ export function formatRunPlanDetails(
     maximumDecisions < 0
       ? Math.max(0, plan.decisions.length + Math.trunc(maximumDecisions))
       : Math.min(plan.decisions.length, Math.trunc(maximumDecisions) || 0)
-  return fromNative(() => binding().explainPlan(plan, maximum)).split('\n')
+  return fromNative(() =>
+    binding().explainPlan(replayRunEvent(plan), maximum),
+  ).split('\n')
 }
 
 export const repositoryTop = nativeFunction((addon) => addon.repositoryTop)

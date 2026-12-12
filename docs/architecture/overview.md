@@ -73,7 +73,10 @@ objects for 24 hours so concurrent readers can finish with the previous
 manifest.
 
 Each static Istanbul map appears once in `coverageMaps`, keyed by digest.
-Per-test and collection coverage record the counters that advanced.
+Per-test and collection coverage record the counters that advanced. Vitest keeps
+dependency edges on every run. It saves counters only when coverage is enabled.
+A later coverage request rebuilds the baseline if the graph lacks complete
+counters.
 
 ## Portable graphs
 
