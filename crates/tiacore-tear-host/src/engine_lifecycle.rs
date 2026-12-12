@@ -235,11 +235,9 @@ impl App {
             ),
         )?
         .with_run_clock(move || timestamp(revision));
-        let plan = checked(ID, engine.prepare())?.event.clone();
-        let replayed = checked(ID, engine.replayed_results())?
-            .into_iter()
-            .cloned()
-            .collect();
+        let run = checked(ID, engine.prepare())?;
+        let plan = run.plan().event.clone();
+        let replayed = run.replayed_results().into_iter().cloned().collect();
         let observations: Vec<_> = TESTS
             .iter()
             .enumerate()
@@ -262,7 +260,7 @@ impl App {
         } else {
             &plan.whole_test_files
         };
-        let graph = checked(ID, engine.commit(&observations, whole_files))?
+        let graph = checked(ID, run.commit(&observations, whole_files))?
             .ok_or_else(|| Failure::assert(ID, "prepared run skipped its commit"))?;
         expect_eq!(ID, graph.complete, true);
         expect_eq!(

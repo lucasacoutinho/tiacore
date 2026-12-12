@@ -1,7 +1,5 @@
 //! k6 profile discovery and fail-closed local module analysis.
 
-mod imports;
-
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -9,7 +7,7 @@ use std::{
 };
 
 use serde::Serialize;
-use tiacore_engine::host_path::resolve_path;
+use tiacore_engine::{host_path::resolve_path, parsers::k6_imports};
 use tiacore_wire::{
     protocol::{
         EdgeConfidence, EdgeKind, TiaDependencyObservation, TiaImpactGraph, TiaImpactPlan,
@@ -19,7 +17,8 @@ use tiacore_wire::{
 };
 
 use crate::{
-    files_under, io_error, path_text, project_path, sorted, RunOptions, Session, SuitesResult,
+    files_under, io_error, path_text, project_path, sorted, Planned, RunOptions, Session,
+    SuitesResult,
 };
 
 const ADAPTER: &str = "k6";
@@ -106,7 +105,7 @@ fn local_imports(root: &str, file: &str) -> Result<Option<Vec<String>>, TiaError
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => return Ok(None),
         result => result.map_err(io_error)?,
     };
-    let Some(specifiers) = imports::specifiers(source.trim_start_matches('\u{feff}')) else {
+    let Some(specifiers) = k6_imports::specifiers(source.trim_start_matches('\u{feff}')) else {
         return Ok(None);
     };
     let parent = path_text(path.parent().unwrap())?;
@@ -197,15 +196,14 @@ pub fn create_graph(options: &Options) -> Result<TiaImpactGraph, TiaError> {
     }
 }
 
-fn prepare(
-    options: &Options,
-    session: &mut Session<'_>,
-) -> Result<(TiaImpactGraph, TiaImpactPlan), TiaError> {
+fn prepare(options: &Options) -> Result<Session<'_, Planned>, TiaError> {
+    let session = Session::open(ADAPTER, &options.common, &[])?;
     let suites = discover(options)?;
     let allowed = allowed(&suites, options.allowed_profiles.as_deref())?;
-    let (graph, failure) = scan(&session.root, options, &suites)?;
-    let mut plan = session.plan(&graph, allowed)?;
+    let (graph, failure) = scan(&session.context.root, options, &suites)?;
+    let mut planned = session.plan(graph, allowed)?;
     if let Some(reason) = failure {
+        let plan = &mut planned.phase.plan;
         plan.reasons = plan
             .selected
             .iter()
@@ -213,16 +211,13 @@ fn prepare(
             .collect();
         plan.reason = reason;
     }
-    Ok((graph, plan))
+    Ok(planned)
 }
 
 pub fn plan(options: &Options) -> Result<TiaImpactPlan, TiaError> {
-    let mut session = Session::open(ADAPTER, &options.common, &[])?;
-    Ok(prepare(options, &mut session)?.1)
+    Ok(prepare(options)?.phase.plan)
 }
 
 pub fn run(options: &Options) -> Result<SuitesResult, TiaError> {
-    let mut session = Session::open(ADAPTER, &options.common, &[])?;
-    let (graph, plan) = prepare(options, &mut session)?;
-    session.execute(graph, plan, "run", options.max_concurrency)
+    prepare(options)?.execute("run", options.max_concurrency)
 }

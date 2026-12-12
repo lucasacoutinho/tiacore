@@ -18,7 +18,7 @@ use tiacore_wire::{
     TiaError,
 };
 
-use crate::{path_text, project_path, sorted, RunOptions, Session, SuitesResult};
+use crate::{path_text, project_path, sorted, Planned, RunOptions, Session, SuitesResult};
 use flows::Flow;
 
 const ADAPTER: &str = "maestro";
@@ -188,13 +188,14 @@ pub fn create_graph(options: &Options) -> Result<TiaImpactGraph, TiaError> {
     Ok(graph)
 }
 
+fn prepare(options: &Options) -> Result<Session<'_, Planned>, TiaError> {
+    Session::open(ADAPTER, &options.common, &[])?.plan(create_graph(options)?, None)
+}
+
 pub fn plan(options: &Options) -> Result<TiaImpactPlan, TiaError> {
-    Session::open(ADAPTER, &options.common, &[])?.plan(&create_graph(options)?, None)
+    Ok(prepare(options)?.phase.plan)
 }
 
 pub fn run(options: &Options) -> Result<SuitesResult, TiaError> {
-    let mut session = Session::open(ADAPTER, &options.common, &[])?;
-    let graph = create_graph(options)?;
-    let plan = session.plan(&graph, None)?;
-    session.execute(graph, plan, "test", options.max_concurrency)
+    prepare(options)?.execute("test", options.max_concurrency)
 }

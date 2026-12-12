@@ -153,6 +153,27 @@ struct Prepared {
     partition: Option<RuntimePartition>,
 }
 
+/// A run borrows its engine, so another preparation cannot replace its plan
+/// while it is still being used.
+///
+/// ```compile_fail,E0599
+/// fn commit_before_prepare(core: &tiacore_engine::TiaCore) {
+///     core.commit(&[], &[]).unwrap();
+/// }
+/// ```
+///
+/// ```compile_fail,E0499
+/// fn stale_plan(core: &mut tiacore_engine::TiaCore) {
+///     let run = core.prepare().unwrap();
+///     core.prepare().unwrap();
+///     run.commit(&[], &[]).unwrap();
+/// }
+/// ```
+pub struct PreparedRun<'a> {
+    core: &'a TiaCore,
+    prepared: &'a Prepared,
+}
+
 pub struct TiaCore {
     pub cache_dir: String,
     pub options: TiaCoreEngineOptions,
@@ -280,17 +301,19 @@ impl TiaCore {
         ))
     }
 
-    fn prepared(&self) -> Result<&Prepared, TiaError> {
-        self.prepared
+    /// Dynamic hosts can resume the last successful preparation across calls.
+    pub fn prepared(&self) -> Result<PreparedRun<'_>, TiaError> {
+        let prepared = self
+            .prepared
             .as_ref()
-            .ok_or_else(|| TiaError::Invalid("TIA core has not been prepared".into()))
+            .ok_or_else(|| TiaError::Invalid("TIA core has not been prepared".into()))?;
+        Ok(PreparedRun {
+            core: self,
+            prepared,
+        })
     }
 
-    pub fn plan(&self) -> Result<&RunPlan, TiaError> {
-        Ok(&self.prepared()?.run.plan)
-    }
-
-    pub fn prepare(&mut self) -> Result<&RunPlan, TiaError> {
+    pub fn prepare(&mut self) -> Result<PreparedRun<'_>, TiaError> {
         self.prepare_with_artifacts(None)
     }
 
@@ -298,7 +321,7 @@ impl TiaCore {
     pub fn prepare_with_artifacts(
         &mut self,
         providers: Option<&[Box<dyn ArtifactProvider + Send>]>,
-    ) -> Result<&RunPlan, TiaError> {
+    ) -> Result<PreparedRun<'_>, TiaError> {
         let verification = verification_target(&self.env)?;
         let ignored: Vec<_> = project_relative(&self.root, &self.options.cache_dir)
             .filter(|prefix| !prefix.is_empty())
@@ -357,15 +380,21 @@ impl TiaCore {
             verification,
             partition,
         });
-        let plan = self.plan()?;
-        notify_run_start(&self.config.replay_adapters, plan, |warning| {
+        let prepared = self.prepared()?;
+        notify_run_start(&self.config.replay_adapters, prepared.plan(), |warning| {
             eprintln!("{warning}")
         });
-        Ok(plan)
+        Ok(prepared)
+    }
+}
+
+impl<'a> PreparedRun<'a> {
+    pub fn plan(&self) -> &'a RunPlan {
+        &self.prepared.run.plan
     }
 
-    pub fn replayed_results(&self) -> Result<Vec<&CachedTestResult>, TiaError> {
-        Ok(replayed_results(self.plan()?))
+    pub fn replayed_results(&self) -> Vec<&'a CachedTestResult> {
+        replayed_results(self.plan())
     }
 
     pub fn commit(
@@ -396,7 +425,7 @@ impl TiaCore {
             fully_executed_files: whole_test_files.to_vec(),
             present_files: touched
                 .into_iter()
-                .chain(self.config.test_files.iter().flatten().cloned())
+                .chain(self.core.config.test_files.iter().flatten().cloned())
                 .collect(),
             ..RunObservations::default()
         };
@@ -445,26 +474,29 @@ impl TiaCore {
         executed_test_ids: &[String],
         success: bool,
     ) -> Result<CommitOutcome, TiaError> {
-        let prepared = self.prepared()?;
+        let prepared = self.prepared;
         let executed_files = sorted_unique(update.executed_files.iter().cloned());
         let outcome = commit_run_with_clock(
             CommitRunInput {
-                fingerprint: self.fingerprint()?,
+                fingerprint: self.core.fingerprint()?,
                 run: &prepared.run,
                 stamp,
                 partition: prepared.partition.clone(),
                 update,
             },
-            self.store.as_ref(),
-            self.baselines.as_ref(),
-            &self.run_clock,
+            self.core.store.as_ref(),
+            self.core.baselines.as_ref(),
+            &self.core.run_clock,
         )?;
         let CommitOutcome::Committed(mut graph) = outcome else {
             return Ok(outcome);
         };
         if let Some(partition) = &prepared.partition
-            && let Some(merged) =
-                aggregate_local_partitions(self.store.as_ref(), &self.cache_dir, partition)?
+            && let Some(merged) = aggregate_local_partitions(
+                self.core.store.as_ref(),
+                &self.core.cache_dir,
+                partition,
+            )?
         {
             *graph = merged;
         }
@@ -473,14 +505,15 @@ impl TiaCore {
             graph: &graph,
             plan: &prepared.run.plan,
             runner: self
+                .core
                 .verification_runner
                 .as_deref()
-                .unwrap_or(&self.config.runner),
+                .unwrap_or(&self.core.config.runner),
             success,
             target: prepared.verification.as_ref(),
         })?;
         notify_run_complete(
-            &self.config.replay_adapters,
+            &self.core.config.replay_adapters,
             &ReplayComplete {
                 plan: &prepared.run.plan.event,
                 executed_test_files: &executed_files,

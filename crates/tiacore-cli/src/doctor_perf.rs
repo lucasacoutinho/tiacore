@@ -138,18 +138,18 @@ pub(crate) fn measure(
         )
     };
     let mut cold = core()?;
-    trace.time(
+    let run = trace.time(
         &mut phases,
         "tia.prepare",
         "prepare (cold, no stored graph)",
-        || cold.prepare().map(|_| ()),
+        || cold.prepare(),
     )?;
     trace.time(
         &mut phases,
         "tia.commit",
         &format!("commit ({TEST_FILES} tests)"),
         || {
-            cold.commit(&observations, &files).and_then(|graph| {
+            run.commit(&observations, &files).and_then(|graph| {
                 graph
                     .map(|_| ())
                     .ok_or_else(|| io_error("perf probe could not commit the graph"))
@@ -254,13 +254,13 @@ struct Trace {
 }
 
 impl Trace {
-    fn time(
+    fn time<T>(
         &self,
         phases: &mut Vec<PerfPhase>,
         span: &str,
         phase: &str,
-        execute: impl FnOnce() -> Result<(), TiaError>,
-    ) -> Result<(), TiaError> {
+        execute: impl FnOnce() -> Result<T, TiaError>,
+    ) -> Result<T, TiaError> {
         let start = Instant::now();
         let span = self.observer.start_span(span, Some(&self.parent));
         let result = execute();
@@ -269,7 +269,7 @@ impl Trace {
             milliseconds: start.elapsed().as_secs_f64() * 1000.0,
         });
         match &result {
-            Ok(()) => span.finish(SpanStatus::Success),
+            Ok(_) => span.finish(SpanStatus::Success),
             Err(error) => span.fail(error.to_string()),
         }
         result

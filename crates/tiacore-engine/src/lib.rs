@@ -14,7 +14,7 @@ pub mod replay;
 pub mod scheduling;
 pub mod verification_snapshot;
 
-pub use core::{TiaCore, TiaCoreOptions, TiaObservation};
+pub use core::{PreparedRun, TiaCore, TiaCoreOptions, TiaObservation};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::time::SystemTime;

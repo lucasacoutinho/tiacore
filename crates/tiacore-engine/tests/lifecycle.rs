@@ -83,8 +83,9 @@ fn file_store_prepare_commit_replay_and_skip_when_observations_are_stale() {
     let a = observation("a", CachedTestState::Passed);
     let b = observation("b", CachedTestState::Passed);
     let mut record = build();
-    assert!(record.plan().is_err());
-    assert_eq!(record.prepare().unwrap().mode, RunMode::Record);
+    assert!(record.prepared().is_err());
+    let record = record.prepare().unwrap();
+    assert_eq!(record.plan().mode, RunMode::Record);
     let saved = record
         .commit(&[a.clone(), b.clone()], &[a.file.clone(), b.file])
         .unwrap()
@@ -93,9 +94,10 @@ fn file_store_prepare_commit_replay_and_skip_when_observations_are_stale() {
     assert_eq!(saved.results.len(), 2);
 
     write(root.path(), "src/a.ts", "changed");
-    let mut replay = build();
-    assert_eq!(replay.prepare().unwrap().affected_test_ids, ["a"]);
-    assert_eq!(replay.replayed_results().unwrap()[0].id, "b");
+    let mut core = build();
+    let replay = core.prepare().unwrap();
+    assert_eq!(replay.plan().affected_test_ids, ["a"]);
+    assert_eq!(replay.replayed_results()[0].id, "b");
     assert_eq!(
         replay.commit_outcome(&[], &[]).unwrap(),
         CommitOutcome::Skipped(CommitSkipped::SelectionUnobserved {
@@ -112,15 +114,16 @@ fn file_store_prepare_commit_replay_and_skip_when_observations_are_stale() {
         })
     );
     assert_eq!(
-        FileGraphStore::new().read(&replay.cache_dir).graph.unwrap(),
+        FileGraphStore::new().read(&core.cache_dir).graph.unwrap(),
         saved
     );
-    assert_eq!(replay.prepare().unwrap().affected_test_ids, ["a", "b"]);
+    let replay = core.prepare().unwrap();
+    assert_eq!(replay.plan().affected_test_ids, ["a", "b"]);
     assert!(replay
         .commit(&[a, observation("b", CachedTestState::Failed)], &[])
         .unwrap()
         .is_some());
-    assert_eq!(build().prepare().unwrap().affected_test_ids, ["b"]);
+    assert_eq!(build().prepare().unwrap().plan().affected_test_ids, ["b"]);
 }
 
 #[derive(Clone, Default)]
@@ -175,8 +178,8 @@ fn memory_ports_emit_lifecycle_events_and_write_a_wire_snapshot() {
         Box::new(baselines),
     )
     .unwrap();
-    engine.prepare().unwrap();
-    let graph = engine
+    let run = engine.prepare().unwrap();
+    let graph = run
         .commit(
             &[
                 observation("a", CachedTestState::Passed),
@@ -195,8 +198,9 @@ fn memory_ports_emit_lifecycle_events_and_write_a_wire_snapshot() {
     assert_eq!(snapshot.executed_test_ids, ["a"]);
     assert_eq!(snapshot.graph, graph);
     assert!(snapshot.success);
-    assert_eq!(engine.prepare().unwrap().replayed_tests, 2);
-    assert!(engine.commit(&[], &[]).unwrap().is_some());
+    let run = engine.prepare().unwrap();
+    assert_eq!(run.plan().replayed_tests, 2);
+    assert!(run.commit(&[], &[]).unwrap().is_some());
     assert_eq!(
         *recorder.0.lock().unwrap(),
         [
@@ -235,12 +239,14 @@ fn isolated_partitions_aggregate_only_when_the_local_set_is_complete() {
     };
     let mut first = builds(1);
     let mut second = builds(2);
+    let first_run = first.prepare().unwrap();
+    let second_run = second.prepare().unwrap();
     assert_eq!(
-        first.prepare().unwrap().baseline.reason,
+        first_run.plan().baseline.reason,
         "partitioned run records an isolated graph fragment"
     );
-    assert_eq!(second.prepare().unwrap().mode, RunMode::Record);
-    let fragment = first
+    assert_eq!(second_run.plan().mode, RunMode::Record);
+    let fragment = first_run
         .commit(
             &[observation("a", CachedTestState::Passed)],
             &["test/a.test.ts".into()],
@@ -250,7 +256,7 @@ fn isolated_partitions_aggregate_only_when_the_local_set_is_complete() {
     assert!(!fragment.complete);
     assert_eq!(fragment.partition.unwrap().index, 1);
     assert!(FileGraphStore::new().read(&first.cache_dir).graph.is_none());
-    let merged = second
+    let merged = second_run
         .commit(
             &[observation("b", CachedTestState::Passed)],
             &["test/b.test.ts".into()],
@@ -398,15 +404,14 @@ fn artifact_restore_merges_trusted_fragments_and_reports_their_provenance() {
             Box::new(LiveBaselines),
         )
         .unwrap();
-        engine.prepare().unwrap();
+        let run = engine.prepare().unwrap();
         fragments.push(
-            engine
-                .commit(
-                    &[observation(id, CachedTestState::Passed)],
-                    &[format!("test/{id}.test.ts")],
-                )
-                .unwrap()
-                .unwrap(),
+            run.commit(
+                &[observation(id, CachedTestState::Passed)],
+                &[format!("test/{id}.test.ts")],
+            )
+            .unwrap()
+            .unwrap(),
         );
     }
 
@@ -421,7 +426,7 @@ fn artifact_restore_merges_trusted_fragments_and_reports_their_provenance() {
         Box::new(LiveBaselines),
     )
     .unwrap();
-    let plan = untrusted.prepare().unwrap();
+    let plan = untrusted.prepare().unwrap().plan();
     assert_eq!(plan.mode, RunMode::Record);
     assert_eq!(plan.baseline.origin, RunPlanBaselineOrigin::None);
 
@@ -438,7 +443,7 @@ fn artifact_restore_merges_trusted_fragments_and_reports_their_provenance() {
         Box::new(LiveBaselines),
     )
     .unwrap();
-    let plan = engine.prepare().unwrap();
+    let plan = engine.prepare().unwrap().plan();
     assert_eq!(plan.mode, RunMode::Replay);
     assert_eq!(plan.baseline.origin, RunPlanBaselineOrigin::Artifact);
     assert_eq!(plan.baseline.provider.as_deref(), Some("fixture-provider"));
@@ -463,8 +468,9 @@ fn verification_configuration_is_validated_before_fresh_purge() {
         Box::new(LiveBaselines),
     )
     .unwrap();
-    saved.prepare().unwrap();
     saved
+        .prepare()
+        .unwrap()
         .commit(
             &[observation("a", CachedTestState::Passed)],
             &["test/a.test.ts".into()],
@@ -481,10 +487,10 @@ fn verification_configuration_is_validated_before_fresh_purge() {
         Box::new(LiveBaselines),
     )
     .unwrap();
-    assert!(invalid
-        .prepare()
-        .unwrap_err()
-        .to_string()
-        .contains("must be set together"));
+    let Err(error) = invalid.prepare() else {
+        panic!("incomplete verification environment accepted")
+    };
+    assert!(error.to_string().contains("must be set together"));
+    assert!(invalid.prepared().is_err());
     assert!(FileGraphStore::new().read(&saved.cache_dir).graph.is_some());
 }

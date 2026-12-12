@@ -40,7 +40,7 @@ use tiacore_engine::{
         runtime::{self, RuntimePlanInput, RuntimePlanOptions},
     },
     scheduling::{execute_suites as run_suites, normalized_concurrency, SuiteScheduler},
-    TiaCore, TiaCoreOptions, TiaObservation,
+    PreparedRun, TiaCore, TiaCoreOptions, TiaObservation,
 };
 use tiacore_wire::{
     ports::BaselineBackend,
@@ -722,6 +722,11 @@ impl NativeTiaCore {
             .try_lock()
             .map_err(|_| invalid("TIA core is currently preparing a run"))
     }
+
+    fn with_run<T>(&self, action: impl FnOnce(PreparedRun<'_>) -> Result<T>) -> Result<T> {
+        let core = self.core()?;
+        action(core.prepared().map_err(native_error)?)
+    }
 }
 
 fn commit_result(outcome: CommitOutcome) -> Value {
@@ -787,12 +792,12 @@ impl NativeTiaCore {
 
     #[napi(getter)]
     pub fn plan<'env>(&self, env: &'env Env) -> Result<Unknown<'env>> {
-        encode_js(env, self.core()?.plan().map_err(native_error)?)
+        self.with_run(|run| encode_js(env, run.plan()))
     }
 
     #[napi(getter)]
     pub fn plan_json(&self) -> Result<String> {
-        encode_json(self.core()?.plan().map_err(native_error)?)
+        self.with_run(|run| encode_json(run.plan()))
     }
 
     #[napi(getter)]
@@ -806,28 +811,27 @@ impl NativeTiaCore {
             graph_coverage_complete: bool,
         }
 
-        let core = self.core()?;
-        let plan = core.plan().map_err(native_error)?;
-        encode_json(PlanHeader {
-            event: &plan.event,
-            has_graph: plan.graph.is_some(),
-            graph_coverage_complete: plan
-                .graph
-                .as_ref()
-                .is_some_and(|graph| graph.coverage_complete),
+        self.with_run(|run| {
+            let plan = run.plan();
+            encode_json(PlanHeader {
+                event: &plan.event,
+                has_graph: plan.graph.is_some(),
+                graph_coverage_complete: plan
+                    .graph
+                    .as_ref()
+                    .is_some_and(|graph| graph.coverage_complete),
+            })
         })
     }
 
     #[napi(getter)]
     pub fn plan_graph_json(&self) -> Result<Option<String>> {
-        let core = self.core()?;
-        let plan = core.plan().map_err(native_error)?;
-        plan.graph.as_ref().map(encode_json).transpose()
+        self.with_run(|run| run.plan().graph.as_ref().map(encode_json).transpose())
     }
 
     #[napi]
     pub fn prepare<'env>(&mut self, env: &'env Env) -> Result<Unknown<'env>> {
-        encode_js(env, self.core()?.prepare().map_err(native_error)?)
+        encode_js(env, self.core()?.prepare().map_err(native_error)?.plan())
     }
 
     #[napi]
@@ -867,15 +871,15 @@ impl NativeTiaCore {
                 .coverage_complete
                 .unwrap_or(defaults.coverage_complete),
         };
-        let result = self
-            .core()?
-            .record(
+        let result = self.with_run(|run| {
+            run.record(
                 input.observations.into(),
                 stamp,
                 &input.executed_test_ids,
                 input.success,
             )
-            .map_err(native_error)?;
+            .map_err(native_error)
+        })?;
         json_to_js(env, commit_result(result))
     }
 
@@ -887,10 +891,10 @@ impl NativeTiaCore {
         whole_test_files: Vec<String>,
     ) -> Result<Unknown<'env>> {
         let observations: Vec<TiaObservation> = decode(observations, "test observations")?;
-        let outcome = self
-            .core()?
-            .commit_outcome(&observations, &whole_test_files)
-            .map_err(native_error)?;
+        let outcome = self.with_run(|run| {
+            run.commit_outcome(&observations, &whole_test_files)
+                .map_err(native_error)
+        })?;
         json_to_js(env, commit_result(outcome))
     }
 
@@ -902,27 +906,29 @@ impl NativeTiaCore {
         whole_test_files: Vec<String>,
     ) -> Result<Unknown<'env>> {
         let observations: Vec<TiaObservation> = decode(observations, "test observations")?;
-        encode_js(
-            env,
-            self.core()?
-                .commit(&observations, &whole_test_files)
-                .map_err(native_error)?,
-        )
+        let graph = self.with_run(|run| {
+            run.commit(&observations, &whole_test_files)
+                .map_err(native_error)
+        })?;
+        encode_js(env, graph)
     }
 
     #[napi]
     pub fn explain(&self, maximum_decisions: Option<u32>) -> Result<String> {
-        let core = self.core()?;
-        let plan = core.plan().map_err(native_error)?;
-        Ok(
-            format_run_plan_details(&plan.event, maximum_decisions.unwrap_or(20) as usize)
+        self.with_run(|run| {
+            Ok(
+                format_run_plan_details(
+                    &run.plan().event,
+                    maximum_decisions.unwrap_or(20) as usize,
+                )
                 .join("\n"),
-        )
+            )
+        })
     }
 
     #[napi]
     pub fn replayed_results(&self) -> Result<Value> {
-        encode(self.core()?.replayed_results().map_err(native_error)?)
+        self.with_run(|run| encode(run.replayed_results()))
     }
 }
 

@@ -1,45 +1,11 @@
 use std::{
     collections::{HashMap, HashSet},
-    io::{self, Read, Write},
+    io::{self, Write},
     process::{Command, Stdio},
-    sync::mpsc::{self, SyncSender},
-    thread,
 };
 
+use crate::output::{forward, Stream};
 use tiacore_wire::verification::TiaSuiteOutcome::{self, Failed, Passed, Unknown};
-
-const MAX_LINE: usize = 64 << 10;
-const CHUNK: usize = 8192;
-
-#[derive(Default)]
-struct Lines {
-    line: Vec<u8>,
-    overflow: bool,
-}
-
-impl Lines {
-    fn feed(&mut self, chunk: &[u8], mut read: impl FnMut(&[u8])) {
-        let mut pieces = chunk.split(|&byte| byte == b'\n').peekable();
-        while let Some(part) = pieces.next() {
-            if !self.overflow && self.line.len() + part.len() <= MAX_LINE {
-                self.line.extend_from_slice(part);
-            } else {
-                self.overflow = true;
-            }
-            if pieces.peek().is_some() {
-                self.finish(&mut read);
-            }
-        }
-    }
-
-    fn finish(&mut self, mut read: impl FnMut(&[u8])) {
-        if !self.overflow {
-            read(self.line.strip_suffix(b"\r").unwrap_or(&self.line));
-        }
-        self.line.clear();
-        self.overflow = false;
-    }
-}
 
 #[derive(Default)]
 struct Aliases(HashMap<String, Option<String>>);
@@ -115,15 +81,20 @@ impl Targets {
 }
 
 #[derive(Default)]
-pub(super) struct Outcomes {
+struct PendingResults {
     running: Vec<Option<String>>,
     summaries: Vec<TiaSuiteOutcome>,
+    failed: HashSet<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Outcomes {
     passed: HashSet<String>,
     failed: HashSet<String>,
 }
 
-impl Outcomes {
-    fn record(&mut self, stream: usize, bytes: &[u8], targets: &Targets) {
+impl PendingResults {
+    fn record(&mut self, stream: Stream, bytes: &[u8], targets: &Targets) {
         let Ok(line) = std::str::from_utf8(bytes) else {
             return;
         };
@@ -144,7 +115,7 @@ impl Outcomes {
         } else {
             line
         };
-        if stream == 0 {
+        if stream == Stream::Stdout {
             if line.starts_with("test result: ok.") {
                 self.summaries.push(Passed);
             } else if line.starts_with("test result: FAILED.") {
@@ -166,23 +137,29 @@ impl Outcomes {
         }
     }
 
-    fn finish(&mut self) {
-        // Cargo prints target headers on stderr and libtest summaries on stdout.
-        // Each pipe is ordered, but a reader can drain either one first.
-        if self.running.len() != self.summaries.len() {
-            return;
-        }
-        for (id, outcome) in self.running.drain(..).zip(self.summaries.drain(..)) {
-            if let Some(id) = id {
-                match outcome {
-                    Passed => self.passed.insert(id),
-                    Failed => self.failed.insert(id),
-                    Unknown => false,
-                };
+    fn finish(self) -> Outcomes {
+        let mut outcomes = Outcomes {
+            failed: self.failed,
+            ..Outcomes::default()
+        };
+        // Cargo writes headers and summaries to different pipes. Only pair
+        // them after both have drained and the counts agree.
+        if self.running.len() == self.summaries.len() {
+            for (id, outcome) in self.running.into_iter().zip(self.summaries) {
+                if let Some(id) = id {
+                    match outcome {
+                        Passed => outcomes.passed.insert(id),
+                        Failed => outcomes.failed.insert(id),
+                        Unknown => false,
+                    };
+                }
             }
         }
+        outcomes
     }
+}
 
+impl Outcomes {
     pub fn get(&self, id: &str, success: bool, partial: bool) -> TiaSuiteOutcome {
         if !success && self.failed.contains(id) {
             Failed
@@ -194,82 +171,24 @@ impl Outcomes {
     }
 }
 
-type OutputChunk = (usize, io::Result<Vec<u8>>);
-
-fn read_stream(mut pipe: impl Read, stream: usize, sender: SyncSender<OutputChunk>) {
-    let mut buffer = [0; CHUNK];
-    loop {
-        let chunk = match pipe.read(&mut buffer) {
-            Ok(0) => return,
-            Ok(len) => Ok(buffer[..len].to_vec()),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => {
-                let _ = sender.send((stream, Err(error)));
-                return;
-            }
-        };
-        if sender.send((stream, chunk)).is_err() {
-            return;
-        }
-    }
-}
-
-fn write_chunk(destination: &mut dyn Write, chunk: &[u8]) -> io::Result<()> {
-    destination.write_all(chunk)?;
-    destination.flush()
-}
-
 pub(super) fn execute(
     mut command: Command,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
     targets: &Targets,
 ) -> io::Result<(i32, Outcomes)> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let out = child.stdout.take().expect("stdout is piped");
-    let err = child.stderr.take().expect("stderr is piped");
-    let mut outcomes = Outcomes::default();
-
-    let forwarded = thread::scope(|scope| {
-        let (sender, receiver) = mpsc::sync_channel(8);
-        let out_sender = sender.clone();
-        scope.spawn(move || read_stream(out, 0, out_sender));
-        scope.spawn(move || read_stream(err, 1, sender));
-        let mut lines = [Lines::default(), Lines::default()];
-        let forward = (|| -> io::Result<()> {
-            for (stream, chunk) in &receiver {
-                let chunk = chunk?;
-                if stream == 0 {
-                    write_chunk(stdout, &chunk)?;
-                } else {
-                    write_chunk(stderr, &chunk)?;
-                }
-                lines[stream].feed(&chunk, |line| outcomes.record(stream, line, targets));
-            }
-            for (stream, line) in lines.iter_mut().enumerate() {
-                line.finish(|line| outcomes.record(stream, line, targets));
-            }
-            Ok(())
-        })();
-        if forward.is_err() {
-            let _ = child.kill();
-            drop(receiver);
-        }
-        forward
-    });
-    let status = child.wait();
-    forwarded?;
-    outcomes.finish();
-    Ok((status?.code().unwrap_or(128), outcomes))
+    command.stdin(Stdio::null());
+    let mut pending = PendingResults::default();
+    let status = forward(command, stdout, stderr, |stream, line| {
+        pending.record(stream, line, targets)
+    })?;
+    Ok((status, pending.finish()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::Lines;
 
     fn targets() -> Targets {
         let mut targets = Targets::default();
@@ -296,10 +215,10 @@ mod tests {
     #[test]
     fn pairs_streams_in_order_with_failure_taking_precedence_across_targets() {
         let targets = targets();
-        let mut results = Outcomes::default();
+        let mut results = PendingResults::default();
         for summary in ["ok", "ok", "FAILED"] {
             results.record(
-                0,
+                Stream::Stdout,
                 format!("test result: {summary}. 1 passed").as_bytes(),
                 &targets,
             );
@@ -309,9 +228,9 @@ mod tests {
             "     Running unittests b\\src\\lib.rs (target\\debug\\deps\\b-456.exe)",
             "   Doc-tests b",
         ] {
-            results.record(1, header.as_bytes(), &targets);
+            results.record(Stream::Stderr, header.as_bytes(), &targets);
         }
-        results.finish();
+        let results = results.finish();
         assert_eq!(results.get("a", false, false), Passed);
         assert_eq!(results.get("b", false, false), Failed);
         assert_eq!(results.get("c", false, false), Unknown);
@@ -321,9 +240,9 @@ mod tests {
     #[test]
     fn handles_compilation_build_script_and_rerun_diagnostics_across_chunks() {
         let targets = targets();
-        let mut results = Outcomes::default();
+        let mut results = PendingResults::default();
         let mut lines = Lines::default();
-        let mut record = |line: &[u8]| results.record(1, line, &targets);
+        let mut record = |line: &[u8]| results.record(Stream::Stderr, line, &targets);
         lines.feed(
             b"\x1b[31merror:\x1b[0m could not compile `a` (lib test)\r\n",
             &mut record,
@@ -335,6 +254,7 @@ mod tests {
         lines.feed(b"error: test failed, to rerun pass `-p ", &mut record);
         lines.feed(b"c --lib`", &mut record);
         lines.finish(record);
+        let results = results.finish();
         for id in ["a", "b", "c"] {
             assert_eq!(results.get(id, false, false), Failed);
         }
@@ -345,15 +265,14 @@ mod tests {
         let mut targets = targets();
         targets.target("a", "same", "a/tests/same.rs");
         targets.target("b", "same", "b/tests/same.rs");
-        let mut results = Outcomes::default();
-        results.record(1, b"Doc-tests same", &targets);
-        results.record(0, b"test result: ok. 0 passed", &targets);
-        results.finish();
-        assert!(results.passed.is_empty());
-        results.record(1, b"Doc-tests a", &targets);
-        results.record(1, b"Doc-tests b", &targets);
-        results.record(0, b"test result: ok. 1 passed", &targets);
-        results.finish();
-        assert!(results.passed.is_empty());
+        let mut results = PendingResults::default();
+        results.record(Stream::Stderr, b"Doc-tests same", &targets);
+        results.record(Stream::Stdout, b"test result: ok. 0 passed", &targets);
+        assert!(results.finish().passed.is_empty());
+        let mut results = PendingResults::default();
+        results.record(Stream::Stderr, b"Doc-tests a", &targets);
+        results.record(Stream::Stderr, b"Doc-tests b", &targets);
+        results.record(Stream::Stdout, b"test result: ok. 1 passed", &targets);
+        assert!(results.finish().passed.is_empty());
     }
 }

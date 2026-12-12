@@ -19,7 +19,7 @@ use tiacore_wire::{
     TiaError,
 };
 
-use crate::{files_under, io_error, sorted, RunOptions, Session};
+use crate::{files_under, io_error, sorted, Planned, RunOptions, Session};
 
 pub use reports::{parse_junit_report, read_junit_reports, CaseStatus, JUnitCase};
 
@@ -194,21 +194,25 @@ fn planning_graph(options: &Options, suites: &[Suite]) -> Result<TiaImpactGraph,
 }
 
 pub fn plan(options: &Options) -> Result<TiaImpactPlan, TiaError> {
-    session(options)?.plan(&planning_graph(options, &discover(options)?)?, None)
+    Ok(session(options)?
+        .plan(planning_graph(options, &discover(options)?)?, None)?
+        .phase
+        .plan)
 }
 
 fn execute(
-    session: &Session<'_>,
+    planned: &Session<'_, Planned>,
     options: &Options,
     chosen: &[&Suite],
 ) -> Result<(i32, reports::Report), TiaError> {
+    let session = &planned.context;
     let root = Path::new(&session.root);
     let wrapper = root.join(if cfg!(windows) {
         "gradlew.bat"
     } else {
         "gradlew"
     });
-    let mut command = session.command(wrapper.as_os_str());
+    let mut command = planned.command(wrapper.as_os_str());
     command
         .args(options.common.command_arguments.iter().flatten())
         .arg(&options.task);
@@ -241,16 +245,16 @@ fn execute(
 }
 
 pub fn run(options: &Options) -> Result<RunResult, TiaError> {
-    let mut session = session(options)?;
+    let session = session(options)?;
     let suites = discover(options)?;
     let graph = planning_graph(options, &suites)?;
-    let plan = session.plan(&graph, None)?;
-    let selected: HashSet<_> = plan.selected.iter().collect();
+    let mut planned = session.plan(graph, None)?;
+    let selected: HashSet<_> = planned.phase.plan.selected.iter().collect();
     let chosen: Vec<_> = suites.iter().filter(|s| selected.contains(&s.id)).collect();
     let (exit, report) = if chosen.is_empty() {
         (0, reports::Report::default())
     } else {
-        execute(&session, options, &chosen)?
+        execute(&planned, options, &chosen)?
     };
     let by_class = reports::outcomes(&report.cases);
     let outcomes: BTreeMap<_, _> = chosen
@@ -270,14 +274,14 @@ pub fn run(options: &Options) -> Result<RunResult, TiaError> {
         exit
     };
     let promote = status == 0 && !missing && !chosen.is_empty();
-    if promote || session.target.is_some() {
-        let graph = if options.common.changes.is_some() {
-            create_graph(options, &suites)?
-        } else {
-            graph
-        };
-        session.finish(graph, &plan, status, outcomes, promote)?;
-    }
+    let plan = if promote || planned.context.target.is_some() {
+        if options.common.changes.is_some() {
+            planned.phase.graph = create_graph(options, &suites)?;
+        }
+        planned.finish(status, outcomes, promote)?
+    } else {
+        planned.phase.plan
+    };
     Ok(RunResult {
         cases: if exit == 0 { report.cases } else { Vec::new() },
         plan,

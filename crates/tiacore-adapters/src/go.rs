@@ -3,7 +3,6 @@
 mod arguments;
 mod discovery;
 mod results;
-mod state;
 
 use std::{
     collections::BTreeMap,
@@ -34,9 +33,12 @@ use tiacore_wire::{
     TiaError,
 };
 
+use crate::{
+    changed_inputs, io_error,
+    package_state::{state_path, GO as STATE},
+};
 use arguments::{Arguments, GoEnvironment};
-use discovery::{discover, Catalog};
-use state::{state_path, State};
+use discovery::discover;
 
 const ADAPTER_ID: &str = "go-test";
 const PACKAGE_ID_PREFIX: &str = "go-package:";
@@ -184,12 +186,6 @@ impl Project<'_> {
     }
 }
 
-fn io_error(error: impl std::fmt::Display) -> TiaError {
-    TiaError::Io {
-        message: error.to_string(),
-    }
-}
-
 fn path_text(path: &Path) -> Result<&str, TiaError> {
     path.to_str().ok_or_else(|| {
         TiaError::Invalid(format!("Go project path must be UTF-8: {}", path.display()))
@@ -286,25 +282,6 @@ fn exclusion_prefixes(
     ignored
 }
 
-fn changed_inputs(current: &Catalog, previous: &State, changes: &mut Vec<String>) {
-    // Go compiles files listed by go list even when Git ignores them.
-    // Keep their digests alongside the engine's repository baseline.
-    changes.extend(
-        previous
-            .inputs
-            .iter()
-            .filter(|(path, digest)| current.inputs.get(*path) != Some(*digest))
-            .map(|(path, _)| path.clone()),
-    );
-    changes.extend(
-        current
-            .inputs
-            .keys()
-            .filter(|path| !previous.inputs.contains_key(*path))
-            .cloned(),
-    );
-}
-
 /// Write the plan before forwarding any test output. Return the go test exit
 /// code, or zero when the planner skipped the run.
 pub fn run(
@@ -386,7 +363,7 @@ pub fn run(
         }
     };
 
-    let previous = match State::read(&cache) {
+    let previous = match STATE.read(&cache) {
         Ok(state) => state,
         Err(error) => {
             writeln!(stderr, "tiacore-go: ignoring incompatible state: {error}")
@@ -396,7 +373,7 @@ pub fn run(
     };
     let prior = previous.as_ref().and_then(|state| {
         let mut changes = baselines.changed_since(&project.root_text, &state.baseline, &ignored)?;
-        changed_inputs(&current, state, &mut changes);
+        changed_inputs(&state.inputs, &current.inputs, &mut changes);
         Some((state, changes))
     });
     let graph = prior
@@ -455,13 +432,15 @@ pub fn run(
         }
         // Verification compares against the caller's baseline without writing it.
         if status == 0 && promoted.complete && target.is_none() {
-            State::save(
-                &cache,
-                promoted,
-                before.expect("an unchanged baseline exists"),
-                after.inputs,
-            )
-            .map_err(|error| io_error(format!("promote Go impact state: {error}")))?;
+            let cache = state_path(&project.root, &options.cache_directory)?;
+            STATE
+                .save(
+                    &cache,
+                    promoted,
+                    before.expect("an unchanged baseline exists"),
+                    after.inputs,
+                )
+                .map_err(|error| io_error(format!("promote Go impact state: {error}")))?;
             return Ok(status);
         }
     }

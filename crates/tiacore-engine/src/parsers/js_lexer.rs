@@ -1,8 +1,4 @@
-//! Adapted from tiacore_engine::parsers::playwright_imports. Its public API
-//! falls back to regex on lexer errors and includes type imports, both of
-//! which would make an incomplete k6 graph look safe for selective runs.
-
-enum Token<'a> {
+pub(super) enum Token<'a> {
     Word(&'a str),
     String(&'a str),
     Symbol(u8),
@@ -43,14 +39,25 @@ fn regex_end(bytes: &[u8], mut index: usize) -> Option<usize> {
     None
 }
 
-fn lex(source: &str) -> Option<Vec<Token<'_>>> {
+#[derive(Clone, Copy)]
+pub(super) enum UnterminatedRegex {
+    TreatAsSlash,
+    Reject,
+}
+
+pub(super) fn lex(source: &str, policy: UnterminatedRegex) -> Option<Vec<Token<'_>>> {
     let mut offset = 0;
     let mut tokens = Vec::new();
-    lex_code(source, &mut offset, &mut tokens, 0)?;
+    lex_code(source, &mut offset, &mut tokens, 0, policy)?;
     Some(tokens)
 }
 
-fn lex_template<'a>(source: &'a str, index: &mut usize, depth: usize) -> Option<Token<'a>> {
+fn lex_template<'a>(
+    source: &'a str,
+    index: &mut usize,
+    depth: usize,
+    policy: UnterminatedRegex,
+) -> Option<Token<'a>> {
     if depth > 128 {
         return None;
     }
@@ -66,7 +73,7 @@ fn lex_template<'a>(source: &'a str, index: &mut usize, depth: usize) -> Option<
                 parts.push(&source[part..*index - 1]);
                 *index += 1;
                 expressions.push(Token::Symbol(b'{'));
-                lex_code(source, index, &mut expressions, depth)?;
+                lex_code(source, index, &mut expressions, depth, policy)?;
                 expressions.push(Token::Symbol(b'}'));
                 part = *index;
             }
@@ -85,6 +92,7 @@ fn lex_code<'a>(
     offset: &mut usize,
     tokens: &mut Vec<Token<'a>>,
     depth: usize,
+    policy: UnterminatedRegex,
 ) -> Option<()> {
     let bytes = source.as_bytes();
     let mut index = *offset;
@@ -117,18 +125,25 @@ fn lex_code<'a>(
                 )
             ) =>
             {
-                index = regex_end(bytes, index)? + 1;
-                while bytes.get(index).is_some_and(u8::is_ascii_alphabetic) {
-                    index += 1;
+                if let Some(end) = regex_end(bytes, index) {
+                    index = end + 1;
+                    while bytes.get(index).is_some_and(u8::is_ascii_alphabetic) {
+                        index += 1;
+                    }
+                    tokens.push(Token::Other);
+                } else {
+                    match policy {
+                        UnterminatedRegex::TreatAsSlash => tokens.push(Token::Symbol(byte)),
+                        UnterminatedRegex::Reject => return None,
+                    }
                 }
-                tokens.push(Token::Other);
             }
             b'"' | b'\'' => {
                 let end = quoted(bytes, index, byte)?;
                 tokens.push(Token::String(&source[index..end]));
                 index = end + 1;
             }
-            b'`' => tokens.push(lex_template(source, &mut index, depth + 1)?),
+            b'`' => tokens.push(lex_template(source, &mut index, depth + 1, policy)?),
             b'{' | b'(' | b'[' => {
                 delimiters.push(match byte {
                     b'{' => b'}',
@@ -159,7 +174,7 @@ fn lex_code<'a>(
     (depth == 0 && delimiters.is_empty()).then_some(())
 }
 
-fn from_clause<'a>(tokens: &[Token<'a>]) -> Option<&'a str> {
+pub(super) fn from_clause<'a>(tokens: &[Token<'a>]) -> Option<&'a str> {
     let mut depth = 0usize;
     for (index, token) in tokens.iter().enumerate() {
         match token {
@@ -179,7 +194,7 @@ fn from_clause<'a>(tokens: &[Token<'a>]) -> Option<&'a str> {
     None
 }
 
-fn string_value(text: &str) -> Option<String> {
+pub(super) fn string_value(text: &str) -> Option<String> {
     if !text.contains('\\') {
         return Some(text.into());
     }
@@ -242,77 +257,4 @@ fn string_value(text: &str) -> Option<String> {
         units.extend_from_slice(character.encode_utf16(&mut [0; 2]));
     }
     Some(String::from_utf16_lossy(&units))
-}
-
-fn type_only(tokens: &[Token<'_>]) -> bool {
-    use Token::{Symbol, Word};
-    match tokens {
-        // "import type from ..." binds a value named type.
-        [Word("type"), Word("from"), Token::String(_), ..] => false,
-        [Word("type"), Word(_) | Symbol(b'{' | b'*'), ..] => true,
-        [Symbol(b'{'), rest @ ..] => {
-            let end = rest
-                .iter()
-                .position(|t| matches!(t, Symbol(b'}')))
-                .unwrap_or(rest.len());
-            let mut bindings = rest[..end]
-                .split(|t| matches!(t, Symbol(b',')))
-                .filter(|s| !s.is_empty())
-                .peekable();
-            bindings.peek().is_some()
-                && bindings.all(|binding| {
-                    matches!(binding, [Word("type"), Word(_), ..])
-                        && !matches!(binding, [Word("type"), Word("as"), Word(_)])
-                })
-        }
-        _ => false,
-    }
-}
-
-fn collect(tokens: &[Token<'_>], found: &mut Vec<String>) -> Option<()> {
-    use Token::{String as Literal, Symbol, Template, Word};
-    for (index, token) in tokens.iter().enumerate() {
-        let rest = &tokens[index + 1..];
-        if let Template(_, expressions) = token {
-            collect(expressions, found)?;
-        }
-        if index > 0 && matches!(tokens[index - 1], Symbol(b'.')) {
-            continue;
-        }
-        let argument = match (token, rest) {
-            (Word("import"), [Literal(value), ..]) => Some(*value),
-            (
-                Word("import"),
-                [Symbol(b'.'), Word("source" | "defer"), Symbol(b'('), argument, Symbol(b')' | b','), ..],
-            )
-            | (Word("import"), [Symbol(b'('), argument, Symbol(b')' | b','), ..]) => match argument
-            {
-                Literal(value) => Some(*value),
-                Template(parts, _) if parts.len() == 1 => Some(parts[0]),
-                _ => None,
-            },
-            (Word("import"), [Symbol(b'.' | b'(' | b':'), ..]) => None,
-            (Word("import" | "export"), _) if type_only(rest) => None,
-            (
-                Word("import"),
-                [Word(_), Symbol(b'='), Word("require"), Symbol(b'('), Literal(value), ..],
-            ) => Some(*value),
-            (Word("import"), [Word(_) | Symbol(b'{' | b'*'), ..]) => Some(from_clause(rest)?),
-            (Word("import"), []) => return None,
-            (Word("export"), [Symbol(b'*'), ..]) => Some(from_clause(rest)?),
-            (Word("export"), [Symbol(b'{'), ..]) => from_clause(rest),
-            _ => None,
-        };
-        if let Some(value) = argument {
-            found.push(string_value(value)?);
-        }
-    }
-    Some(())
-}
-
-pub(super) fn specifiers(source: &str) -> Option<Vec<String>> {
-    let tokens = lex(source)?;
-    let mut found = Vec::new();
-    collect(&tokens, &mut found)?;
-    Some(found)
 }

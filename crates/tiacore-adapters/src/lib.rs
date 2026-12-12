@@ -5,6 +5,8 @@ pub mod go;
 pub mod gradle;
 pub mod k6;
 pub mod maestro;
+mod output;
+mod package_state;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -184,17 +186,40 @@ struct State {
     scope: Vec<String>,
 }
 
+fn valid_baseline(baseline: &Baseline) -> bool {
+    let sha = &baseline.sha;
+    match baseline.source {
+        Some(BaselineSource::Git) => {
+            matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }
+        Some(BaselineSource::Filesystem) => sha.is_empty(),
+        None => false,
+    }
+}
+
+// Git can omit ignored inputs read by any of the external runners.
+fn changed_inputs(
+    previous: &BTreeMap<String, String>,
+    current: &BTreeMap<String, String>,
+    changes: &mut Vec<String>,
+) {
+    changes.extend(
+        previous
+            .iter()
+            .filter(|(file, digest)| current.get(*file) != Some(*digest))
+            .map(|(file, _)| file.clone()),
+    );
+    changes.extend(
+        current
+            .keys()
+            .filter(|file| !previous.contains_key(*file))
+            .cloned(),
+    );
+}
+
 impl State {
     fn compatible(&self, scope: &[String]) -> bool {
-        let sha = &self.baseline.sha;
-        let valid = match self.baseline.source {
-            Some(BaselineSource::Git) => {
-                matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-            }
-            Some(BaselineSource::Filesystem) => sha.is_empty(),
-            None => false,
-        };
-        valid
+        valid_baseline(&self.baseline)
             && self.scope == scope
             && self
                 .baseline
@@ -232,19 +257,39 @@ fn input_digests(
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    let file = fs::File::open(path).ok()?;
-    if file.metadata().ok()?.len() > STATE_LIMIT {
-        return None;
+    load_state(path, "impact state").ok().flatten()
+}
+
+fn load_state<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    label: &str,
+) -> Result<Option<T>, TiaError> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error(error)),
+    };
+    if file.metadata().map_err(io_error)?.len() > STATE_LIMIT {
+        return Err(io_error(format!("{label} is too large")));
     }
-    serde_json::from_reader(BufReader::new(file.take(STATE_LIMIT + 1))).ok()
+    serde_json::from_reader(BufReader::new(file.take(STATE_LIMIT + 1)))
+        .map(Some)
+        .map_err(io_error)
 }
 
 fn save(path: &Path, value: &impl Serialize) -> Result<(), TiaError> {
+    save_state(path, value, "impact state")
+}
+
+fn save_state(path: &Path, value: &impl Serialize, label: &str) -> Result<(), TiaError> {
     let directory = path
         .parent()
         .ok_or_else(|| io_error("missing graph directory"))?;
     fs::create_dir_all(directory).map_err(io_error)?;
-    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(io_error)?;
+    let mut file = tempfile::Builder::new()
+        .suffix(".tmp")
+        .tempfile_in(directory)
+        .map_err(io_error)?;
     {
         let mut writer = BufWriter::new(file.as_file_mut());
         serde_json::to_writer_pretty(&mut writer, value).map_err(io_error)?;
@@ -252,14 +297,19 @@ fn save(path: &Path, value: &impl Serialize) -> Result<(), TiaError> {
         writer.flush().map_err(io_error)?;
     }
     if file.as_file().metadata().map_err(io_error)?.len() > STATE_LIMIT {
-        return Err(io_error("impact state is too large"));
+        return Err(io_error(format!("{label} is too large")));
     }
     file.as_file().sync_all().map_err(io_error)?;
     file.persist(path).map_err(io_error)?;
     Ok(())
 }
 
-struct Session<'a> {
+struct Session<'a, Phase = Open> {
+    context: RunContext<'a>,
+    phase: Phase,
+}
+
+struct RunContext<'a> {
     options: &'a RunOptions,
     name: &'static str,
     root: String,
@@ -267,11 +317,21 @@ struct Session<'a> {
     target: Option<VerificationTarget>,
     ignored: Vec<String>,
     outputs: GlobMatcher,
+}
+
+struct Open {
     before: Option<Baseline>,
+}
+
+/// The plan, input digests and graph belong to the same discovery.
+struct Planned {
+    before: Option<Baseline>,
+    graph: TiaImpactGraph,
+    plan: TiaImpactPlan,
     inputs: BTreeMap<String, String>,
 }
 
-impl<'a> Session<'a> {
+impl<'a> Session<'a, Open> {
     fn open(
         name: &'static str,
         options: &'a RunOptions,
@@ -315,7 +375,7 @@ impl<'a> Session<'a> {
                 ignored.push(file);
             }
         }
-        let mut session = Self {
+        let context = RunContext {
             options,
             name,
             root,
@@ -323,67 +383,39 @@ impl<'a> Session<'a> {
             target,
             ignored,
             outputs: GlobMatcher::new(outputs),
-            before: None,
-            inputs: BTreeMap::new(),
         };
-        if automatic {
-            session.before = session.capture();
-        }
-        Ok(session)
-    }
-
-    fn capture(&self) -> Option<Baseline> {
-        let mut baseline = LiveBaselines.capture(&self.root, &self.ignored)?;
-        baseline
-            .working_tree
-            .retain(|file, _| !self.outputs.is_match(file));
-        Some(baseline)
-    }
-
-    fn previous(&self, scope: &[String]) -> Option<(TiaImpactGraph, Vec<String>)> {
-        let state = read_json::<State>(&self.path).filter(|state| state.compatible(scope))?;
-        let mut changes =
-            LiveBaselines.changed_since(&self.root, &state.baseline, &self.ignored)?;
-        changes.retain(|file| !self.outputs.is_match(file));
-        for (file, digest) in &state.inputs {
-            if self.inputs.get(file) != Some(digest) {
-                changes.push(file.clone());
-            }
-        }
-        changes.extend(
-            self.inputs
-                .keys()
-                .filter(|file| !state.inputs.contains_key(*file))
-                .cloned(),
-        );
-        Some((state.graph, changes))
+        let before = if automatic { context.capture() } else { None };
+        Ok(Self {
+            context,
+            phase: Open { before },
+        })
     }
 
     fn plan(
-        &mut self,
-        graph: &TiaImpactGraph,
+        self,
+        graph: TiaImpactGraph,
         allowed: Option<Vec<String>>,
-    ) -> Result<TiaImpactPlan, TiaError> {
-        let options = self.options;
+    ) -> Result<Session<'a, Planned>, TiaError> {
+        let context = self.context;
+        let mut before = self.phase.before;
+        let options = context.options;
+        let mut inputs = BTreeMap::new();
         let (prior, changes) = if let Some(changes) = &options.changes {
-            let prior = options.graph.clone().or_else(|| read_json(&self.path));
+            let prior = options.graph.clone().or_else(|| read_json(&context.path));
             (prior, changes.clone())
         } else {
             let scope = allowed
                 .as_ref()
                 .cloned()
                 .unwrap_or_else(|| graph.suites.iter().map(|s| s.id.clone()).collect());
-            if let Some(before) = &self.before {
-                self.inputs = input_digests(&self.root, graph, before);
-                if self
-                    .inputs
-                    .values()
-                    .any(|digest| digest == UNAVAILABLE_HASH)
-                {
-                    self.before = None;
+            if let Some(baseline) = &before {
+                inputs = input_digests(&context.root, &graph, baseline);
+                if inputs.values().any(|digest| digest == UNAVAILABLE_HASH) {
+                    before = None;
                 }
             }
-            self.previous(&scope)
+            context
+                .previous(&scope, &inputs)
                 .map(|(graph, changes)| (Some(graph), changes))
                 .unwrap_or_default()
         };
@@ -397,7 +429,7 @@ impl<'a> Session<'a> {
             .map(serde_json::to_value)
             .transpose()
             .map_err(io_error)?;
-        create_impact_plan(ImpactPlanInput {
+        let plan = create_impact_plan(ImpactPlanInput {
             catalog: &graph.suites,
             changes: &changes,
             current_environment_fingerprint: &graph.environment_fingerprint,
@@ -408,96 +440,131 @@ impl<'a> Session<'a> {
                 force_full: options.force_full
                     || fresh
                     || !graph.complete
-                    || options.changes.is_none() && self.before.is_none(),
+                    || options.changes.is_none() && before.is_none(),
                 ignore_changes: options.ignore_changes.clone(),
                 on_unknown_change: options.on_unknown_change,
                 ..ExecutionPolicy::default()
             },
+        })?;
+        Ok(Session {
+            context,
+            phase: Planned {
+                before,
+                graph,
+                plan,
+                inputs,
+            },
         })
     }
+}
 
+impl RunContext<'_> {
+    fn capture(&self) -> Option<Baseline> {
+        let mut baseline = LiveBaselines.capture(&self.root, &self.ignored)?;
+        baseline
+            .working_tree
+            .retain(|file, _| !self.outputs.is_match(file));
+        Some(baseline)
+    }
+
+    fn previous(
+        &self,
+        scope: &[String],
+        inputs: &BTreeMap<String, String>,
+    ) -> Option<(TiaImpactGraph, Vec<String>)> {
+        let state = read_json::<State>(&self.path).filter(|state| state.compatible(scope))?;
+        let mut changes =
+            LiveBaselines.changed_since(&self.root, &state.baseline, &self.ignored)?;
+        changes.retain(|file| !self.outputs.is_match(file));
+        changed_inputs(&state.inputs, inputs, &mut changes);
+        Some((state.graph, changes))
+    }
+}
+
+impl Session<'_, Planned> {
     fn command(&self, default: &OsStr) -> Command {
-        let mut command = Command::new(self.options.command.as_deref().unwrap_or(default));
+        let mut command = Command::new(self.context.options.command.as_deref().unwrap_or(default));
         command
-            .current_dir(&self.root)
-            .envs(&self.options.environment);
+            .current_dir(&self.context.root)
+            .envs(&self.context.options.environment);
         command
     }
 
     fn finish(
         self,
-        mut graph: TiaImpactGraph,
-        plan: &TiaImpactPlan,
         status: i32,
         outcomes: BTreeMap<String, TiaSuiteOutcome>,
         promote: bool,
-    ) -> Result<(), TiaError> {
-        if self.target.is_none() && (status != 0 || !promote) {
-            return Ok(());
+    ) -> Result<TiaImpactPlan, TiaError> {
+        let context = self.context;
+        let Planned {
+            before,
+            mut graph,
+            plan,
+            inputs,
+        } = self.phase;
+        if context.target.is_none() && (status != 0 || !promote) {
+            return Ok(plan);
         }
-        let unchanged = self.options.changes.is_some()
-            || self.before.as_ref().is_some_and(|before| {
-                self.capture().as_ref() == Some(before)
-                    && self.inputs == input_digests(&self.root, &graph, before)
+        let unchanged = context.options.changes.is_some()
+            || before.as_ref().is_some_and(|before| {
+                context.capture().as_ref() == Some(before)
+                    && inputs == input_digests(&context.root, &graph, before)
             });
-        if let Some(target) = &self.target {
+        if let Some(target) = &context.target {
             graph.complete &= unchanged;
-            let path = path_text(&self.path)?;
+            let path = path_text(&context.path)?;
             let runner = format!(
                 "{}:{}",
-                self.name,
-                relative_path(&self.root, path).unwrap_or_else(|| path.into())
+                context.name,
+                relative_path(&context.root, path).unwrap_or_else(|| path.into())
             );
             write_protocol_verification_snapshot(ProtocolSnapshotInput {
                 executed: &plan.selected,
                 graph: &graph,
                 outcomes: &outcomes,
-                plan,
+                plan: &plan,
                 runner: &runner,
                 success: status == 0,
                 target: Some(target),
             })?;
         } else if unchanged {
-            if let Some(baseline) = self.before {
+            if let Some(baseline) = before {
                 let scope = sorted(plan.selected.iter().chain(&plan.cached).cloned().collect());
                 save(
-                    &self.path,
+                    &context.path,
                     &State {
                         graph,
                         baseline,
-                        inputs: self.inputs,
+                        inputs,
                         scope,
                     },
                 )?;
             } else {
-                save(&self.path, &graph)?;
+                save(&context.path, &graph)?;
             }
         }
-        Ok(())
+        Ok(plan)
     }
 
-    fn execute(
-        self,
-        graph: TiaImpactGraph,
-        plan: TiaImpactPlan,
-        argument: &str,
-        max_concurrency: usize,
-    ) -> Result<SuitesResult, TiaError> {
-        let selected: HashSet<_> = plan.selected.iter().collect();
-        let suites: Vec<_> = graph
+    fn execute(self, argument: &str, max_concurrency: usize) -> Result<SuitesResult, TiaError> {
+        let selected: HashSet<_> = self.phase.plan.selected.iter().collect();
+        let suites: Vec<_> = self
+            .phase
+            .graph
             .suites
             .iter()
             .filter(|s| selected.contains(&s.id))
             .cloned()
             .collect();
         let executions = execute_suites(&suites, max_concurrency, |suite| {
-            let mut command = self.command(OsStr::new(self.name));
-            match &self.options.command_arguments {
+            let mut command = self.command(OsStr::new(self.context.name));
+            match &self.context.options.command_arguments {
                 Some(args) => command.args(args),
                 None => command.arg(argument),
             };
             let status = command
-                .arg(Path::new(&self.root).join(&suite.file))
+                .arg(Path::new(&self.context.root).join(&suite.file))
                 .status()
                 .map_err(io_error)?;
             Ok(status.code().unwrap_or(1))
@@ -514,7 +581,7 @@ impl<'a> Session<'a> {
                 (item.suite_id.clone(), outcome)
             })
             .collect();
-        self.finish(graph, &plan, status, outcomes, true)?;
+        let plan = self.finish(status, outcomes, true)?;
         Ok(SuitesResult {
             executions,
             plan,

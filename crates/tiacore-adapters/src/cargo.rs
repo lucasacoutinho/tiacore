@@ -3,7 +3,6 @@
 mod arguments;
 mod discovery;
 mod results;
-mod state;
 
 use std::{
     collections::BTreeMap,
@@ -37,9 +36,12 @@ use tiacore_wire::{
     TiaError,
 };
 
+use crate::{
+    changed_inputs, io_error,
+    package_state::{state_path, State, CARGO as STATE},
+};
 use arguments::Arguments;
 use discovery::{discover, Catalog};
-use state::{state_path, State};
 
 const ADAPTER_ID: &str = "cargo-test";
 const PACKAGE_ID_PREFIX: &str = "cargo-package:";
@@ -206,12 +208,6 @@ impl Project<'_> {
     }
 }
 
-fn io_error(error: impl std::fmt::Display) -> TiaError {
-    TiaError::Io {
-        message: error.to_string(),
-    }
-}
-
 fn path_text(path: &Path) -> Result<&str, TiaError> {
     path.to_str().ok_or_else(|| {
         TiaError::Invalid(format!(
@@ -284,20 +280,7 @@ fn plan(
         {
             changes.push("Cargo.lock".into());
         }
-        changes.extend(
-            state
-                .inputs
-                .iter()
-                .filter(|(path, digest)| current.inputs.get(*path) != Some(*digest))
-                .map(|(path, _)| path.clone()),
-        );
-        changes.extend(
-            current
-                .inputs
-                .keys()
-                .filter(|path| !state.inputs.contains_key(*path))
-                .cloned(),
-        );
+        changed_inputs(&state.inputs, &current.inputs, &mut changes);
         // Old observations cover deletions. Newly created files already have
         // precise owners in this discovery, so add their observations too.
         state.graph.observations.extend(
@@ -441,7 +424,7 @@ pub fn run(
     };
     // On a cold workspace, metadata can generate Cargo.lock for the first time.
     let before = LiveBaselines.capture(&project.root_text, &current.ignored);
-    let previous = match State::read(&cache) {
+    let previous = match STATE.read(&cache) {
         Ok(state) => state,
         Err(error) => {
             writeln!(
@@ -506,13 +489,14 @@ pub fn run(
         if status == 0 && graph.complete && full_scope && target.is_none() {
             // A test can replace an ignored cache directory with a symlink.
             let cache = state_path(&project.root, &options.cache_directory)?;
-            State::save(
-                &cache,
-                graph,
-                before.expect("stable baseline"),
-                current.inputs,
-            )
-            .map_err(|error| io_error(format!("promote Cargo impact state: {error}")))?;
+            STATE
+                .save(
+                    &cache,
+                    graph,
+                    before.expect("stable baseline"),
+                    current.inputs,
+                )
+                .map_err(|error| io_error(format!("promote Cargo impact state: {error}")))?;
             return Ok(status);
         }
     }
