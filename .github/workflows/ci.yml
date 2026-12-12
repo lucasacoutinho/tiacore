@@ -104,6 +104,10 @@ jobs:
   ephyra:
     name: Ephyra coverage-guided properties
     runs-on: ubuntu-latest
+    # Keep test assertions and overflow checks enabled in the optimized build.
+    env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: '2'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -111,8 +115,36 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - run: cargo install --locked ephyra-cli --version 0.0.1
-      - run: ephyra check -- -p tiacore-ephyra --features coverage
-      - run: ephyra test -p tiacore-ephyra --features coverage
+      - name: Check generators and run coverage-guided properties
+        shell: bash
+        run: |
+          # Ephyra serializes coverage within a process. Share the Cargo build
+          # across processes, but keep their counters and reports independent.
+          args=(-p tiacore-ephyra --features coverage)
+          reports="$RUNNER_TEMP/ephyra"
+          mkdir -p "$reports"
+          declare -A pids
+          run_group() {
+            local group=$1 action=$2
+            shift 2
+            ephyra "$action" --dir "$reports/$group" "$@" > "$reports/$group.log" 2>&1 &
+            pids[$group]=$!
+          }
+
+          run_group generators check -- "${args[@]}"
+          run_group engine test "${args[@]}" -- engine::
+          run_group storage test "${args[@]}" -- store:: wire:: --skip engine::
+          # Include new modules automatically in the remaining group.
+          run_group other test "${args[@]}" -- --skip engine:: --skip store:: --skip wire::
+
+          failed=0
+          for group in "${!pids[@]}"; do
+            wait "${pids[$group]}" || failed=1
+            echo "::group::$group"
+            cat "$reports/$group.log"
+            echo "::endgroup::"
+          done
+          exit "$failed"
 
   tear:
     name: Tear deterministic tests
