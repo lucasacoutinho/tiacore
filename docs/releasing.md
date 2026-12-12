@@ -47,7 +47,7 @@ Linux setup.
 | Gate                     | Requirement                                                                                                                              |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `npm run check:rust`     | Rust formatting, Clippy, and workspace tests excluding `tiacore-ephyra`.                                                                 |
-| `npm run check:go`       | Builds `tiacore-cli` and runs `sdks/go` with `-race` and `go vet`.                                                                       |
+| `npm run check:go`       | Builds `tiacore-cli`, runs `go test -race` and `go vet`, and checks SDK and launcher installation from a local Git tag.                  |
 | `npm run check:python`   | Builds `tiacore-cli` and runs the `sdks/python` unit, tracer, plugin, and verification suite.                                            |
 | `npm run check:anneal`   | Anneal verification of `tiacore-scalar`. CI checks that Receipt v3 reports `crate_verified` with no taint and `linux_bwrap` elaboration. |
 | `npm run check:verus`    | Verus verification of `tiacore-core`. CI rejects `external_body`, `admit()`, and `assume()`.                                             |

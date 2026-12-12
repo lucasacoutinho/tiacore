@@ -9,9 +9,21 @@ absolute path, or put it on `PATH`.
 tiacore go --root . --packages './...' -- -v
 ```
 
-You can also build the Go launcher from this directory with
-`go install -buildvcs=false ./cmd/tiacore-go` and use the same flags with
-`tiacore-go`.
+## Install the SDK or launcher
+
+The Go module lives at the repository root. Use the same release tag as your
+native CLI. From your project's Go module, add the SDK with `go get`. To use the
+optional `tiacore-go` launcher, run `go install`.
+
+```sh
+version="v$(tiacore --version)"
+go get "github.com/lucasacoutinho/tiacore/v3/sdks/go@$version"
+go install "github.com/lucasacoutinho/tiacore/v3/sdks/go/cmd/tiacore-go@$version"
+```
+
+To build the launcher from this directory instead, run
+`go install -buildvcs=false ./cmd/tiacore-go`. The launcher accepts the same
+flags as `tiacore go`.
 
 ## What runs
 

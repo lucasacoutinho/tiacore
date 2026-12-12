@@ -172,14 +172,18 @@ describe('stable release contract', () => {
       (path) =>
         path === 'Cargo.toml' ||
         /^crates\/[^/]+\/Cargo\.toml$/u.test(path) ||
-        path === 'sdks/go/go.mod' ||
+        path === 'go.mod' ||
         path === 'sdks/python/pyproject.toml',
     )
     expect(manifests).toEqual(expected)
     expect(manifests).toContain('Cargo.toml')
-    expect(manifests).toContain('sdks/go/go.mod')
+    expect(manifests).toContain('go.mod')
     expect(manifests).toContain('sdks/python/pyproject.toml')
 
+    const goMod = readFileSync(join(root, 'go.mod'), 'utf8')
+    expect(goMod.split(/\r?\n/u)).toContain(
+      `module github.com/lucasacoutinho/tiacore/v${VERSION.split('.')[0]}`,
+    )
     const workspaceToml = readFileSync(join(root, 'Cargo.toml'), 'utf8')
     expect(workspaceToml).toMatch(
       new RegExp(`version\\s*=\\s*"${VERSION.replaceAll('.', '\\.')}"`, 'u'),

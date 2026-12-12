@@ -42,6 +42,8 @@ follow Semantic Versioning.
 
 ### Fixed
 
+- The root Go module now lets consumers install the SDK and `tiacore-go` from
+  the same v3 release tag as the native CLI.
 - `fs.globSync` now receives an `exclude` predicate that works on Node.js 22.12.
 - On Windows, Git baselines and native adapters strip the verbatim path prefix
   `\\?\`. Git baseline discovery also handles CRLF line endings.
