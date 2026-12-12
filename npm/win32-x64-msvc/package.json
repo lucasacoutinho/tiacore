@@ -1,6 +1,6 @@
 {
   "name": "@lucasacoutinho/tiacore-win32-x64-msvc",
-  "version": "3.0.0-rc.2",
+  "version": "3.0.0",
   "description": "Native tiacore addon and CLI for win32-x64-msvc",
   "homepage": "https://github.com/lucasacoutinho/tiacore#readme",
   "bugs": {

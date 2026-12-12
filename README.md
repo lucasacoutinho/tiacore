@@ -14,7 +14,7 @@ the runner and the standalone `tiacore` binary. On Linux with glibc or macOS,
 run the installer from a source checkout.
 
 ```sh
-TIACORE_VERSION=3.0.0-rc.2 sh scripts/install.sh
+TIACORE_VERSION=3.0.0 sh scripts/install.sh
 export PATH="$HOME/.local/bin:$PATH"
 tiacore --version
 ```
@@ -29,7 +29,7 @@ Put the extracted `bin` directory on `PATH`.
 Use Node.js 22.12 or later in the 22.x line, or Node.js 24 or later.
 
 ```sh
-npm install -D @lucasacoutinho/tiacore@3.0.0-rc.2
+npm install -D @lucasacoutinho/tiacore@3.0.0
 ```
 
 Add the plugin to `vitest.config.ts`.
@@ -70,8 +70,8 @@ dependencies, or complete coverage differ. See the
 
 ## Supported runners
 
-The table lists the entry points for 3.0.0-rc.2. Run `tiacore --help` to see
-which native commands your binary provides.
+The table lists the entry points for 3.0.0. Run `tiacore --help` to see which
+native commands your binary provides.
 
 | Runner                                 | Entry point                                     | Selection                                                          |
 | -------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------ |

@@ -1,6 +1,6 @@
 {
   "name": "@lucasacoutinho/tiacore-darwin-x64",
-  "version": "3.0.0-rc.2",
+  "version": "3.0.0",
   "description": "Native tiacore addon and CLI for darwin-x64",
   "homepage": "https://github.com/lucasacoutinho/tiacore#readme",
   "bugs": {

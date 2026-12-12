@@ -152,7 +152,7 @@ describe('stable release contract', () => {
       name: '@lucasacoutinho/tiacore',
       version: VERSION,
     })
-    expect(VERSION).toBe('3.0.0-rc.2')
+    expect(VERSION).toBe('3.0.0')
   })
 
   test('keeps the lockfile at the package version', () => {

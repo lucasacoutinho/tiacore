@@ -5,7 +5,24 @@ follow Semantic Versioning.
 
 ## Unreleased
 
-## 3.0.0-rc.2 - 2026-12-11
+## 3.0.0 - 2026-12-12
+
+The Rust engine now handles test selection, graph storage, artifacts,
+verification, and CLI execution. The TypeScript and JavaScript integrations load
+the engine through a native addon. See
+[Migrate from 2.x to 3.0](docs/migration/2.x-to-3.0.md) for installation, cache
+compatibility, and rollback instructions.
+
+### Breaking changes
+
+- Keep optional npm dependencies enabled so the platform binary installs. Linux
+  builds require glibc.
+- Replace the Gradle, Maestro, and k6 npm subpaths with the corresponding
+  standalone CLI commands.
+- Update Go imports to `github.com/lucasacoutinho/tiacore/v3/sdks/go`. The Go
+  and Python SDKs require the native CLI.
+- Vitest no longer tracks Effect fibers. Await or stop detached work before each
+  test returns.
 
 ### Added
 
